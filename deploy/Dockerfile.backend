@@ -1,0 +1,21 @@
+# 后端镜像：FastAPI + uvicorn（Python 3.11）
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+# 仅安装运行时依赖，不安装 pytest/pandas/训练依赖
+COPY requirements.txt ./
+RUN pip install -r requirements.txt
+
+COPY server ./server
+# 词表与知识库随镜像内置；compose 会以只读卷挂载宿主机目录覆盖，便于更新
+COPY outputs/skill_lexicon.csv ./outputs/skill_lexicon.csv
+COPY docs/knowledge ./docs/knowledge
+
+EXPOSE 8000
+
+CMD ["uvicorn", "server.app.main:app", "--host", "0.0.0.0", "--port", "8000"]

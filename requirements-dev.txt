@@ -1,0 +1,11 @@
+# 开发/测试/数据脚本依赖（在运行时依赖基础上追加）
+# 安装：python -m pip install -r requirements-dev.txt
+-r requirements.txt
+pytest==9.2.0
+pandas==3.0.6
+xlrd==2.0.2
+requests==2.34.2
+
+# 说明：微调实验（scripts/train_distill*.sh、run_shadow_batch.py 等）另需
+# torch、transformers、peft、accelerate 及 ms-swift，属独立训练环境（sx3001-ft），
+# 不随主应用安装，避免镜像体积膨胀。

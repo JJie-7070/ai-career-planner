@@ -1,0 +1,29 @@
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    environment:
+      # 运行参数（非密钥）
+      TZ: Asia/Shanghai
+    # 密钥由宿主机 .env 注入；文件不存在时以空变量启动（确定性接口可用，LLM 接口需配置密钥）
+    env_file:
+      - path: ../.env
+        required: false
+    volumes:
+      # SQLite 数据库与上传简历等持久化数据（不随镜像分发，不含密钥）
+      - ../data:/app/data
+      # 词表等只读资源；如宿主机无 outputs 目录需先准备
+      - ../outputs:/app/outputs:ro
+      - ../docs/knowledge:/app/docs/knowledge:ro
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    restart: unless-stopped

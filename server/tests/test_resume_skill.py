@@ -1,0 +1,397 @@
+# -*- coding: utf-8 -*-
+"""阶段 C：简历优化 Skill 测试（解析 / 事实校验 / 模板渲染 / 任务管线 / 归属校验）。"""
+
+import io
+import json
+
+import pytest
+from docx import Document
+
+from server.app.core.db import get_conn
+from server.app.models.resume import ResumeRewriteItem, ResumeRewritePlan, ResumeSuggestion
+from server.app.services import resume_skill, resume_store
+from server.app.services.resume_skill import (
+    parse_resume_text,
+    render_resume_docx,
+    run_optimize_task,
+    validate_rewrite_plan,
+)
+from server.app.services.resume_store import (
+    abs_path,
+    commit_resume_upload,
+    get_resume_document,
+    latest_upload,
+    stage_resume_file,
+)
+
+RESUME_TEXT = """张三
+电话 13800001111 ｜ 邮箱 zhangsan@example.com
+求职意向：Java 后端开发工程师
+
+教育背景
+XX大学 软件工程 本科 2022-2026
+
+专业技能
+Java：熟练掌握
+MySQL：熟悉
+Spring Boot：熟悉
+
+项目经历
+- 校园二手交易平台：负责后端接口开发
+- 使用 Spring Boot 实现订单模块，响应时间从 500ms 降至 200ms
+
+实习经历
+XX科技 后端实习生
+- 参与接口联调与日志排查
+
+证书与荣誉
+大学英语六级
+"""
+
+
+@pytest.fixture()
+def skill_env(monkeypatch, tmp_path):
+    """把简历文件目录重定向到临时目录，避免测试写入项目 data/processed。"""
+    resume_dir = tmp_path / "resumes"
+    monkeypatch.setattr(resume_store, "ROOT", tmp_path)
+    monkeypatch.setattr(resume_store, "RESUME_DIR", resume_dir)
+    monkeypatch.setattr(resume_skill, "RESUME_DIR", resume_dir)
+    return tmp_path
+
+
+def _seed_student_and_job():
+    conn = get_conn()
+    try:
+        cur = conn.execute(
+            "INSERT INTO students (name, input_type, profile_json, completeness, competitiveness)"
+            " VALUES ('张三', 'resume', ?, 80.0, 65)",
+            (json.dumps({"姓名": "张三", "专业技能": ["Java：熟练掌握"]}, ensure_ascii=False),),
+        )
+        student_id = int(cur.lastrowid)
+        conn.execute(
+            "INSERT INTO jobs (职位名称, 公司全称, 职位编码, 职位描述)"
+            " VALUES ('Java工程师', '测试公司', 'CC_JAVA', '要求熟悉 Spring Boot 与 MySQL。')"
+        )
+        conn.execute(
+            "INSERT INTO job_portraits (job_code, portrait_json, is_calibrated)"
+            " VALUES ('CC_JAVA', ?, 1)",
+            (json.dumps({"专业技能": ["Java：熟悉", "Spring Boot：熟悉"]}, ensure_ascii=False),),
+        )
+        conn.commit()
+        return student_id
+    finally:
+        conn.close()
+
+
+class TestParse:
+    def test_parse_basic_sections(self):
+        content = parse_resume_text(RESUME_TEXT)
+        assert content.name == "张三"
+        assert "13800001111" in content.contact
+        assert content.objective == "Java 后端开发工程师"
+        assert content.education and "XX大学" in content.education[0].heading
+        assert any("Java" in s for s in content.skills)
+        assert len(content.projects) >= 1
+        assert content.internships and "XX科技" in content.internships[0].heading
+        assert any("英语六级" in c for c in content.certificates)
+        assert "{{" not in content.model_dump_json()
+
+    def test_empty_text_returns_empty_content(self):
+        content = parse_resume_text("   ")
+        assert content.name == "" and not content.skills
+
+    def test_rewrite_prompt_guides_keyword_alignment(self):
+        content = parse_resume_text(RESUME_TEXT)
+        prompt = resume_skill.build_rewrite_prompt(
+            content,
+            RESUME_TEXT,
+            {
+                "job": {"职位名称": "Java工程师", "公司全称": "测试公司", "职位描述": "要求熟悉 Spring Boot"},
+                "portrait": {"专业技能": ["Spring Boot：熟悉"]},
+                "match": {"技能匹配": {"missing_skills": [], "matched_skills": ["Java"]}},
+            },
+        )
+        assert "优先改写 2-4 条与目标岗位最相关的条目" in prompt
+
+
+class TestFactValidation:
+    def test_valid_rewrite_applied(self):
+        content = parse_resume_text(RESUME_TEXT)
+        bullet = content.projects[0].bullets[0]
+        plan = ResumeRewritePlan(rewrites=[ResumeRewriteItem(
+            item_id="projects.0.bullets.0",
+            rewritten="负责校园二手交易平台后端接口开发，支撑订单与商品模块",
+            source_quotes=["负责后端接口开发"],
+            reason="突出职责与模块",
+        )])
+        new_content, changes, rejected, suggestions = validate_rewrite_plan(plan, RESUME_TEXT, content)
+        assert len(changes) == 1 and not rejected and not suggestions
+        assert changes[0]["original"] == bullet
+        assert new_content.projects[0].bullets[0].startswith("负责校园二手交易平台")
+
+    def test_reject_fabricated_quote(self):
+        content = parse_resume_text(RESUME_TEXT)
+        plan = ResumeRewritePlan(rewrites=[ResumeRewriteItem(
+            item_id="projects.0.bullets.0",
+            rewritten="负责校园二手交易平台后端接口开发",
+            source_quotes=["负责高并发分布式系统架构设计"],
+            reason="",
+        )])
+        new_content, changes, rejected, _ = validate_rewrite_plan(plan, RESUME_TEXT, content)
+        assert not changes and len(rejected) == 1
+        assert "原文" in rejected[0]["reason"]
+        assert new_content.projects[0].bullets[0] == content.projects[0].bullets[0]
+
+    def test_reject_new_number_and_new_skill(self):
+        content = parse_resume_text(RESUME_TEXT)
+        plan = ResumeRewritePlan(rewrites=[
+            ResumeRewriteItem(
+                item_id="projects.0.bullets.0",
+                rewritten="负责后端接口开发，性能提升 300%",
+                source_quotes=["负责后端接口开发"],
+            ),
+            ResumeRewriteItem(
+                item_id="projects.0.bullets.0",
+                rewritten="使用 Docker 负责后端接口开发",
+                source_quotes=["负责后端接口开发"],
+            ),
+        ])
+        _, changes, rejected, _ = validate_rewrite_plan(plan, RESUME_TEXT, content)
+        assert not changes
+        assert len(rejected) == 2
+        reasons = "；".join(r["reason"] for r in rejected)
+        assert "数字" in reasons and "技能" in reasons
+
+    def test_reject_duplicate_and_missing_item(self):
+        content = parse_resume_text(RESUME_TEXT)
+        plan = ResumeRewritePlan(rewrites=[
+            ResumeRewriteItem(item_id="projects.0.bullets.0", rewritten="负责后端接口开发", source_quotes=["负责后端接口开发"]),
+            ResumeRewriteItem(item_id="projects.0.bullets.0", rewritten="负责后端接口开发", source_quotes=["负责后端接口开发"]),
+            ResumeRewriteItem(item_id="not.exist.0", rewritten="x", source_quotes=["负责后端接口开发"]),
+        ])
+        _, changes, rejected, _ = validate_rewrite_plan(plan, RESUME_TEXT, content)
+        assert len(changes) == 1
+        assert len(rejected) == 2
+
+    def test_objective_same_text_is_noop_and_change_becomes_suggestion(self):
+        content = parse_resume_text(RESUME_TEXT)
+        # 去掉重复标签后与原意向一致：视为无改动，不计 changes
+        plan = ResumeRewritePlan(rewrites=[ResumeRewriteItem(
+            item_id="objective",
+            rewritten="求职意向：Java 后端开发工程师",
+            source_quotes=["求职意向：Java 后端开发工程师"],
+        )])
+        new_content, changes, rejected, suggestions = validate_rewrite_plan(plan, RESUME_TEXT, content)
+        assert not rejected and not changes and not suggestions
+        assert new_content.objective == "Java 后端开发工程师"
+        # 真正改写职业意向：不自动应用，转入待确认建议
+        plan2 = ResumeRewritePlan(rewrites=[ResumeRewriteItem(
+            item_id="objective",
+            rewritten="全栈开发工程师",
+            source_quotes=["求职意向：Java 后端开发工程师"],
+        )])
+        content2, changes2, rejected2, suggestions2 = validate_rewrite_plan(plan2, RESUME_TEXT, content)
+        assert not rejected2 and not changes2
+        assert suggestions2 and suggestions2[0]["section"] == "求职意向"
+        assert content2.objective == "Java 后端开发工程师"
+
+    def test_suggestions_kept_separate_and_not_applied(self):
+        content = parse_resume_text(RESUME_TEXT)
+        plan = ResumeRewritePlan(
+            rewrites=[],
+            suggestions=[ResumeSuggestion(section="专业技能", text="建议补充 Docker", reason="岗位常见要求")],
+        )
+        new_content, changes, rejected, suggestions = validate_rewrite_plan(plan, RESUME_TEXT, content)
+        assert suggestions and suggestions[0]["text"].startswith("建议补充")
+        assert not changes and not rejected
+        assert new_content.model_dump() == content.model_dump()
+
+
+class TestRender:
+    @pytest.mark.parametrize("template_id", ["tech", "campus", "data"])
+    def test_render_all_templates(self, template_id):
+        content = parse_resume_text(RESUME_TEXT)
+        content.projects[0].bullets[0] = "改写后的项目要点"
+        data = render_resume_docx(template_id, content)
+        assert len(data) > 1000
+        doc = Document(io.BytesIO(data))
+        full_text = "\n".join(p.text for p in doc.paragraphs)
+        assert "张三" in full_text
+        assert "改写后的项目要点" in full_text
+        assert "{{" not in full_text
+        assert "13800001111" in full_text
+
+    def test_render_unknown_template_raises(self):
+        content = parse_resume_text(RESUME_TEXT)
+        with pytest.raises(resume_skill.ResumeSkillError, match="模板不存在"):
+            render_resume_docx("nope", content)
+
+    def test_render_empty_section_removes_heading(self):
+        content = parse_resume_text("李四\n电话 13900002222\n\n教育背景\nXX大学 计算机 本科\n")
+        data = render_resume_docx("tech", content)
+        doc = Document(io.BytesIO(data))
+        texts = [p.text for p in doc.paragraphs]
+        assert "李四" in texts
+        assert not any("{{" in t for t in texts)
+
+
+class TestPipeline:
+    def test_optimize_task_end_to_end(self, skill_env, monkeypatch):
+        student_id = _seed_student_and_job()
+        staged = stage_resume_file("resume.docx", b"fake-docx-bytes")
+        upload_id = commit_resume_upload(student_id, staged, "resume.docx", RESUME_TEXT)
+        assert latest_upload(student_id)["id"] == upload_id
+
+        plan = ResumeRewritePlan(rewrites=[ResumeRewriteItem(
+            item_id="projects.0.bullets.0",
+            rewritten="负责校园二手交易平台后端接口开发",
+            source_quotes=["负责后端接口开发"],
+            reason="对齐岗位关键词",
+        )])
+        monkeypatch.setattr(resume_skill, "chat_json", lambda *a, **kw: (plan, {}))
+        progress_calls = []
+        result = run_optimize_task(
+            student_id, "CC_JAVA", "tech", progress=lambda p, s="": progress_calls.append((p, s))
+        )
+        assert result["document_id"] >= 1
+        assert result["changes"] == 1
+        assert result["template_id"] == "tech"
+        doc_row = get_resume_document(result["document_id"])
+        assert doc_row["student_id"] == student_id
+        assert len(doc_row["diff"]["changes"]) == 1
+        out_file = abs_path(doc_row["output_path"])
+        assert out_file.exists()
+        text = "\n".join(p.text for p in Document(str(out_file)).paragraphs)
+        assert "负责校园二手交易平台后端接口开发" in text
+        # 原始上传文件保留（不覆盖）
+        assert abs_path(latest_upload(student_id)["file_path"]).exists()
+        assert progress_calls
+
+    def test_optimize_task_without_upload_fails(self, skill_env):
+        student_id = _seed_student_and_job()
+        with pytest.raises(resume_skill.ResumeSkillError, match="原始简历"):
+            run_optimize_task(student_id, "CC_JAVA", "tech")
+
+
+class TestApiOwnership:
+    def test_document_detail_rejects_other_student(self, skill_env, monkeypatch):
+        from fastapi.testclient import TestClient
+        from server.app.main import app
+
+        # 不触发真实 LLM：直接构造一条 resume_documents 记录
+        student_id = _seed_student_and_job()
+        staged = stage_resume_file("resume.docx", b"x")
+        upload_id = commit_resume_upload(student_id, staged, "resume.docx", RESUME_TEXT)
+        out = skill_env / "resumes" / str(student_id) / "opt.docx"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"docx")
+        doc_id = resume_store.save_resume_document(
+            student_id, "CC_JAVA", "tech", upload_id, out, {"changes": [], "rejected": [], "suggestions": []}
+        )
+        client = TestClient(app)
+        r = client.get(f"/api/resumes/documents/{doc_id}", params={"student_id": student_id})
+        assert r.status_code == 200
+        r_bad = client.get(f"/api/resumes/documents/{doc_id}", params={"student_id": student_id + 999})
+        assert r_bad.status_code == 403
+        r_over = client.get("/api/resumes/overview", params={"student_id": student_id})
+        assert r_over.status_code == 200
+        assert r_over.json()["latest_upload"]["id"] == upload_id
+
+    def test_upload_resume_only_keeps_profile(self, skill_env):
+        """求职准备页直接上传原始简历：只保存简历，不改动学生画像。"""
+        import io
+
+        from docx import Document
+        from fastapi.testclient import TestClient
+        from server.app.core.db import get_conn
+        from server.app.main import app
+
+        student_id = _seed_student_and_job()
+        conn = get_conn()
+        try:
+            before = conn.execute(
+                "SELECT profile_json FROM students WHERE id = ?", (student_id,)
+            ).fetchone()["profile_json"]
+        finally:
+            conn.close()
+        doc = Document()
+        doc.add_paragraph("李华 本科 软件工程")
+        doc.add_paragraph("熟练掌握 Java 与 MySQL，有校园项目与实习经历。")
+        buf = io.BytesIO()
+        doc.save(buf)
+        client = TestClient(app)
+        r = client.post(
+            "/api/resumes/upload",
+            params={"student_id": student_id},
+            files={"file": ("resume.docx", buf.getvalue(),
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert r.status_code == 200
+        assert r.json()["upload_id"] >= 1
+        assert latest_upload(student_id) is not None
+        conn = get_conn()
+        try:
+            after = conn.execute(
+                "SELECT profile_json FROM students WHERE id = ?", (student_id,)
+            ).fetchone()["profile_json"]
+        finally:
+            conn.close()
+        assert after == before
+
+
+WRAPPED_RESUME = """张三
+求职意向：前端开发工程师（2026 届）
+女 · 2003.02 ｜ 某大学 · 计算机科学与技术 · 本科 ｜ 13800001111 ｜ zhangsan@example.com ｜ 意向城市：深圳 /
+广州
+教育背景
+某大学 · 计算机科学与技术专业 · 本科
+ 2022.09 — 2026.06
+主修课程：数据结构、计算机网络、软件工程
+GPA 3.6 / 4.0（专业前 20%）
+专业技能
+ ■ 前端基础：熟练掌握 HTML5、CSS3、JavaScript（ES6+）与
+TypeScript，理解事件循环与浏览器渲染机制
+■ 框架与工程化：熟悉 Vue3、Pinia、Element Plus，了解 React 与
+Next.js
+实习经历
+深圳某科技公司 · 前端开发实习生
+ 2025.06 — 2025.09
+■ 负责运营后台 3 个核心页面开发，封装 8 个可复用组件
+■ 主导首屏性能优化，首屏 LCP 由 3.8s 降至 1.6s
+个人项目
+低代码可视化大屏编辑器（个人项目）
+ 2025.02 — 2025.05
+技术栈：Vue3 · TypeScript · Pinia · ECharts
+ ■ 实现拖拽布局与 JSON Schema 持久化
+证书与荣誉
+大学英语六级 CET-6（562 分）
+"""
+
+
+class TestPdfWrappedResume:
+    def test_parse_keeps_dates_contact_skills_and_projects(self):
+        content = parse_resume_text(WRAPPED_RESUME)
+        assert content.contact.endswith("广州")
+        assert content.education[0].meta == "2022.09 — 2026.06"
+        assert content.skills[0].startswith("前端基础：熟练掌握 HTML5")
+        assert "TypeScript" in content.skills[0]
+        assert content.skills[1].endswith("Next.js")
+        assert content.internships[0].meta == "2025.06 — 2025.09"
+        assert content.projects and content.projects[0].meta == "2025.02 — 2025.05"
+        assert any(b.startswith("实现拖拽布局") for b in content.projects[0].bullets)
+        body = "\n".join(p.text for p in Document(io.BytesIO(render_resume_docx("tech", content))).paragraphs)
+        assert "• 09" not in body
+        assert "• ■" not in body
+        assert "2022.09 — 2026.06" in body
+        assert "广州" in body
+
+    def test_unchanged_rewrite_not_counted(self):
+        content = parse_resume_text(WRAPPED_RESUME)
+        original = content.internships[0].bullets[0]
+        plan = ResumeRewritePlan(rewrites=[ResumeRewriteItem(
+            item_id="internships.0.bullets.0",
+            rewritten=original,
+            source_quotes=[original[:12]],
+        )])
+        _, changes, rejected, _ = validate_rewrite_plan(plan, WRAPPED_RESUME, content)
+        assert changes == [] and rejected == []

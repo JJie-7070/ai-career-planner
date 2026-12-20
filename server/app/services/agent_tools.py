@@ -1,0 +1,731 @@
+# -*- coding: utf-8 -*-
+"""Agent 工具注册表（前端形态改造批次 2，方案 B 融合式）。
+
+每个工具 = 既有服务函数的薄包装：
+- 参数 Pydantic 模型 → JSON Schema 给 LLM，执行前二次校验（双向设防）
+- 实体校验（学生/岗位存在性）失败抛 ToolError，回填给 LLM 自纠
+- 写操作 requires_confirm=True：循环强制转入确认暂停，LLM 无权直发（物理隔离）
+- 结果为裁剪后的速览 payload：控 token，兼作前端速览卡数据
+- 学生 ID 可缺省：由编排器注入当前学生，LLM 不猜主键（实测模型会幻觉参数）
+"""
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from typing import Callable
+
+from pydantic import BaseModel, ValidationError
+
+from server.app.core.db import ensure_learning_tables, get_conn
+from server.app.models.agent import (
+    InterviewSummaryArgs,
+    MatchDetailArgs,
+    MatchRunArgs,
+    MockInterviewArgs,
+    NavigateArgs,
+    ReportCreateArgs,
+    ResumeOptimizeArgs,
+    StudentRef,
+    TaskRef,
+)
+from server.app.services.insights import get_matrix, is_it_job
+from server.app.services.learning_plan import get_plan, list_plans, sync_task_to_profile
+from server.app.services.match_store import save_match_result
+from server.app.services.matching import run_match
+from server.app.services.report import check_completeness, generate_report, list_reports, save_report
+from server.app.services.task_runner import submit_task_detached
+
+
+class ToolError(RuntimeError):
+    """工具执行期可恢复错误：回填给 LLM 自纠。"""
+
+
+def _num(v) -> float | int | None:
+    """数字净化：整数值去掉 .0 浮点尾巴（79.0 → 79），None 原样。"""
+    if isinstance(v, (int, float)) and float(v).is_integer():
+        return int(v)
+    return v
+
+
+@dataclass
+class ToolSpec:
+    name: str
+    description: str
+    args_model: type[BaseModel]
+    handler: Callable
+    requires_confirm: bool = False
+    async_task: bool = False  # handler 返回 {"status": "started", "task_id"}，循环轮询 tasks 表
+    card_type: str = ""  # 前端速览卡类型：match / report / resume / 空
+    skill: str = ""  # 领域技能标识（阶段 B：查询工具留空，复杂技能工具填技能名）
+    artifact: str = ""  # 技能产物类型：docx / interview_session / 空
+    capability: str = ""  # 能力分类：read / write / navigate（缺省按 requires_confirm 自动推导）
+    version: str = "1.0"  # 工具协议版本（参数或语义不兼容变更时递增）
+    timeout_s: int = 0  # 工具级超时提示（0 表示沿用循环默认值）
+
+    def __post_init__(self) -> None:
+        if not self.name or not self.name.replace("_", "").isalnum():
+            raise ValueError(f"工具名不合法：{self.name!r}（仅允许小写字母、数字与下划线）")
+        if not (isinstance(self.args_model, type) and issubclass(self.args_model, BaseModel)):
+            raise TypeError(f"工具 {self.name} 的 args_model 必须是 Pydantic BaseModel 子类")
+        if not callable(self.handler):
+            raise TypeError(f"工具 {self.name} 的 handler 必须可调用")
+        if not self.capability:
+            if self.name == "navigate":
+                self.capability = "navigate"
+            elif self.requires_confirm:
+                self.capability = "write"
+            else:
+                self.capability = "read"
+
+    @property
+    def effective_description(self) -> str:
+        """面向 LLM 的工具描述：从元数据自动补齐约束后缀，避免手写描述与协议漂移。"""
+        text = self.description.strip()
+        extras: list[str] = []
+        if self.requires_confirm and "需用户确认" not in text:
+            extras.append("写操作，需用户确认")
+        if self.async_task and "异步" not in text and "耗时" not in text:
+            extras.append("异步长任务")
+        if self.capability == "navigate" and "只读" not in text:
+            extras.append("只读导航")
+        return f"{text}（{'；'.join(extras)}）" if extras else text
+
+
+_REGISTERED_TOOLS: list[ToolSpec] = []
+_TOOL_NAMES: set[str] = set()
+
+
+def register_tool(
+    name: str,
+    description: str,
+    args_model: type[BaseModel],
+    *,
+    requires_confirm: bool = False,
+    async_task: bool = False,
+    card_type: str = "",
+    skill: str = "",
+    artifact: str = "",
+    capability: str = "",
+    version: str = "1.0",
+    timeout_s: int = 0,
+):
+    """工具注册装饰器：新增工具 = Pydantic 参数模型 + handler + 本装饰器元数据。
+
+    声明即注册（导入模块时进入注册表），重名/参数模型非 BaseModel 会立即报错，
+    避免手写列表漏改或描述与确认闸口径不一致。
+    """
+
+    def decorator(fn: Callable) -> Callable:
+        if name in _TOOL_NAMES:
+            raise ValueError(f"重复注册 Agent 工具：{name}")
+        spec = ToolSpec(
+            name=name,
+            description=description,
+            args_model=args_model,
+            handler=fn,
+            requires_confirm=requires_confirm,
+            async_task=async_task,
+            card_type=card_type,
+            skill=skill,
+            artifact=artifact,
+            capability=capability,
+            version=version,
+            timeout_s=timeout_s,
+        )
+        _REGISTERED_TOOLS.append(spec)
+        _TOOL_NAMES.add(name)
+        return fn
+
+    return decorator
+
+
+@dataclass
+class AgentContext:
+    default_student_id: int | None = None
+    student_name: str = ""
+
+
+# ---------- 实体解析 ----------
+
+
+def _student_exists(student_id: int) -> dict | None:
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT id, name, profile_json, completeness, competitiveness FROM students WHERE id = ?",
+            (int(student_id),),
+        ).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row else None
+
+
+def _resolve_student(args: StudentRef, ctx: AgentContext) -> int:
+    # 学生 ID 确定性注入：有当前学生上下文时不允许 LLM 越权指定其他学生
+    if ctx.default_student_id:
+        if args.student_id and int(args.student_id) != int(ctx.default_student_id):
+            raise ToolError(
+                f"仅能操作当前学生（#{ctx.default_student_id}），禁止访问其他学生 #{args.student_id}"
+            )
+        sid = ctx.default_student_id
+    else:
+        sid = args.student_id
+    if not sid:
+        raise ToolError("未指定学生且无当前学生上下文，请让用户先在工作台选择学生")
+    if _student_exists(sid) is None:
+        raise ToolError(f"学生不存在：{sid}，请核对后重试")
+    return int(sid)
+
+
+SEARCH_SYNONYMS = (
+    ("ai", ("人工智能", "机器学习", "深度学习", "大模型", "算法")),
+    ("人工智能", ("人工智能", "机器学习", "深度学习", "大模型")),
+    ("大模型", ("大模型", "RAG", "Prompt", "大语言模型")),
+    ("算法", ("算法", "机器学习", "深度学习", "PyTorch", "TensorFlow")),
+    ("后端", ("Java", "服务端", "后端开发")),
+    ("运维", ("运维", "Linux", "Docker", "Kubernetes")),
+    ("数据", ("数据分析", "数据开发", "数据挖掘", "数据仓库")),
+)
+_NON_CS_TITLE_HINTS = ("销售", "客服", "运营", "审核", "律师", "行政", "人事", "财务", "电话", "商务", "BD")
+_NON_CS_JD_HINTS = ("材料", "化学", "能源", "电池", "盐差", "固态电解质", "二维离子")
+
+
+def _search_jobs(keyword: str, limit: int = 5) -> list[dict]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT j.职位编码, j.职位名称, j.公司全称, j.薪资范围 "
+            "FROM jobs j JOIN job_portraits p ON p.job_code = j.职位编码 "
+            "WHERE p.portrait_json IS NOT NULL AND (j.职位名称 LIKE ? OR j.公司全称 LIKE ?) "
+            "ORDER BY j.id LIMIT ?",
+            (f"%{keyword}%", f"%{keyword}%", int(limit)),
+        ).fetchall()
+        if rows:
+            return [dict(r) for r in rows]
+        # 无标题/公司命中时按方向同义词检索 JD（如 AI 应用/算法/运维），并排除非计算机噪声岗位
+        low = (keyword or "").lower()
+        terms: list[str] = []
+        for trigger, syns in SEARCH_SYNONYMS:
+            if trigger in low:
+                terms.extend(syns)
+        if not terms:
+            terms = [keyword]
+        like_sql = " OR ".join("j.职位描述 LIKE ?" for _ in terms)
+        params = [f"%{t}%" for t in terms]
+        rows = conn.execute(
+            "SELECT j.职位编码, j.职位名称, j.公司全称, j.薪资范围, j.所属行业, j.职位描述, p.is_calibrated "
+            "FROM jobs j JOIN job_portraits p ON p.job_code = j.职位编码 "
+            f"WHERE p.portrait_json IS NOT NULL AND ({like_sql}) "
+            "ORDER BY p.is_calibrated DESC, j.id LIMIT 60",
+            params,
+        ).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for r in rows:
+        title = r["职位名称"] or ""
+        jd = r["职位描述"] or ""
+        industry = r["所属行业"] or ""
+        if any(k in title for k in _NON_CS_TITLE_HINTS):
+            continue
+        if not (is_it_job(title, industry) or title in ("科研人员",)):
+            continue
+        if any(k in jd for k in _NON_CS_JD_HINTS):
+            continue
+        out.append({
+            "职位编码": r["职位编码"], "职位名称": title,
+            "公司全称": r["公司全称"], "薪资范围": r["薪资范围"],
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _resolve_job(job_code: str, job_keyword: str) -> dict:
+    """岗位解析：job_code 优先校验；否则关键词搜索——多候选时返回候选清单让 LLM 回问用户。"""
+    if job_code:
+        conn = get_conn()
+        try:
+            row = conn.execute(
+                "SELECT j.职位编码, j.职位名称, j.公司全称, j.薪资范围 "
+                "FROM jobs j JOIN job_portraits p ON p.job_code = j.职位编码 "
+                "WHERE p.portrait_json IS NOT NULL AND j.职位编码 = ?",
+                (job_code,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            raise ToolError(f"岗位不存在或无画像数据：{job_code}")
+        return dict(row)
+    if not job_keyword:
+        raise ToolError("需要提供岗位关键词或职位编码")
+    rows = _search_jobs(job_keyword)
+    if not rows:
+        raise ToolError(f"未找到关键词“{job_keyword}”对应的有画像岗位")
+    if len(rows) == 1:
+        return rows[0]
+    return {"_candidates": rows}
+
+
+def _maybe_ambiguous(job: dict) -> dict | None:
+    if "_candidates" in job:
+        return {
+            "status": "ambiguous",
+            "候选岗位": job["_candidates"],
+            "提示": "匹配到多个岗位，请用户选择后重试（不要替用户猜）",
+        }
+    return None
+
+
+# ---------- 查询工具（免确认） ----------
+
+
+@register_tool(
+    "get_student_summary",
+    "查询学生画像摘要（学历/专业/完整度/竞争力/技能）",
+    StudentRef,
+    card_type="summary",
+)
+def h_student_summary(args: StudentRef, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    row = _student_exists(sid)
+    profile = json.loads(row["profile_json"] or "{}")
+    skills = profile.get("专业技能") or []
+    return {
+        "学生": f"{row['name'] or '学生 ' + str(sid)}（id={sid}）",
+        "学历": profile.get("学历", ""),
+        "专业": profile.get("专业", ""),
+        "完整度": _num(row["completeness"]),
+        "竞争力": _num(row["competitiveness"]),
+        "技能条数": len(skills),
+        "技能摘录": skills[:8],
+    }
+
+
+@register_tool("get_match_history", "查询学生最近匹配历史", StudentRef)
+def h_match_history(args: StudentRef, ctx: AgentContext, emit) -> dict:
+    from server.app.services.match_store import list_match_history
+
+    sid = _resolve_student(args, ctx)
+    items = list_match_history(sid, limit=20)
+    conn = get_conn()
+    try:
+        for it in items:
+            row = conn.execute("SELECT 职位名称 FROM jobs WHERE 职位编码 = ?", (it["job_code"],)).fetchone()
+            it["岗位"] = row["职位名称"] if row else it["job_code"]
+    finally:
+        conn.close()
+    # 同一岗位历史匹配分数不随画像变化（不重算历史分），重复条目按岗位去重只留最新一条
+    seen: set[str] = set()
+    dedup = []
+    for it in items:
+        if it["job_code"] in seen:
+            continue
+        seen.add(it["job_code"])
+        it["total"] = _num(it["total"])
+        dedup.append(it)
+    return {"最近匹配": dedup[:4], "依据": "历史匹配记录"}
+
+
+@register_tool("get_report_status", "查询学生报告生成状态", StudentRef)
+def h_report_status(args: StudentRef, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    items = list_reports(sid)[:3]
+    return {
+        "最近报告": [
+            {"id": i["id"], "岗位": i.get("职位名称", ""), "完整": i.get("complete", True), "时间": i.get("created_at")}
+            for i in items
+        ]
+    }
+
+
+@register_tool("get_plan_status", "查询学生成长计划与进度", StudentRef)
+def h_plan_status(args: StudentRef, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    plans = list_plans(sid)
+    return {"计划": [{"id": p["id"], "标题": p["title"], "进度": p["进度"]} for p in plans]}
+
+
+@register_tool(
+    "get_direction_top", "查询该学生在矩阵中的方向匹配 Top 推荐", StudentRef, card_type="directions"
+)
+def h_direction_top(args: StudentRef, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    m = get_matrix()
+    if not m.get("batch_id"):
+        return {"提示": "方向推荐尚未计算：可在探方向页更新方向推荐"}
+    idx = next((i for i, s in enumerate(m["学生"]) if s["student_id"] == sid), None)
+    if idx is None:
+        return {"提示": "方向推荐中暂无该学生数据，请到探方向页更新方向推荐"}
+    rows = [
+        {"岗位": j["职位名称"], "分数": _num(m["matrix"][idx][k])}
+        for k, j in enumerate(m["岗位"])
+        if m["matrix"][idx][k] is not None
+    ]
+    rows.sort(key=lambda r: r["分数"], reverse=True)
+    # 面向用户的输出不带内部口径/列来源标签；分数为矩阵确定性口径（与手动匹配有系统性小差）
+    out = {"方向推荐": rows[:4]}
+    stale_ids = m.get("stale_students")
+    is_stale = sid in stale_ids if isinstance(stale_ids, list) else bool(m.get("stale"))
+    if is_stale:
+        out["提示"] = "画像更新后方向推荐可能过期，可在探方向页更新方向推荐"
+    return out
+
+
+@register_tool(
+    "get_match_detail",
+    "查询单条匹配的完整证据链（四维得分/技能命中缺失/逐维证据摘要，可解读差距）",
+    MatchDetailArgs,
+    card_type="match",
+)
+def h_match_detail(args: MatchDetailArgs, ctx: AgentContext, emit) -> dict:
+    """单条匹配的完整证据链摘要：归属校验 + result_json 结构化（补"只能跳页"的能力缺口）。"""
+    from server.app.core.db import ensure_match_results_table
+
+    conn = get_conn()
+    try:
+        ensure_match_results_table(conn)
+        row = conn.execute(
+            "SELECT id, student_id, job_code, total, grade, result_json, created_at"
+            " FROM match_results WHERE id = ?",
+            (int(args.match_id),),
+        ).fetchone()
+        job_row = None
+        if row is not None:
+            job_row = conn.execute(
+                "SELECT 职位名称, 公司全称 FROM jobs WHERE 职位编码 = ?", (row["job_code"],)
+            ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise ToolError(f"匹配记录不存在：{args.match_id}")
+    if row["student_id"] != ctx.default_student_id:
+        raise ToolError(f"匹配记录 {args.match_id} 不属于当前学生，禁止查看")
+    result = json.loads(row["result_json"] or "{}")
+    dims = {d["维度"]: _num(d["得分"]) for d in result.get("dimensions", [])}
+    skills = result.get("技能匹配", {})
+    evidence = result.get("dimensions", [])
+    # 证据摘要：逐维压缩为条目级（项/技能 + 状态 + 说明），供模型解读"差在哪"，控 token
+    digest = []
+    for d in evidence:
+        chain = d.get("证据链")
+        if isinstance(chain, list):
+            entries = [
+                {"项": i.get("项") or i.get("技能") or i.get("维度", ""), "状态": i.get("状态", ""), "说明": i.get("说明", "")}
+                for i in chain[:8]
+            ]
+        elif isinstance(chain, dict):
+            entries = [
+                {"技能": i.get("技能", ""), "状态": i.get("状态", "")} for i in chain.get("items", [])[:10]
+            ]
+        else:
+            entries = []
+        digest.append({"维度": d.get("维度"), "得分": d.get("得分"), "条目": entries})
+    return {
+        "status": "done",
+        "match_result_id": row["id"],
+        "岗位": job_row["职位名称"] if job_row else row["job_code"],
+        "公司": job_row["公司全称"] if job_row else "",
+        "总分": _num(row["total"]),
+        "匹配等级": row["grade"],
+        "维度得分": dims,
+        "命中技能": skills.get("matched_skills", []),
+        "缺失技能": skills.get("missing_skills", [])[:8],
+        "依据": "本次匹配结果",
+        "详情路由": f"/match?match_id={row['id']}&student_id={row['student_id']}&job_code={row['job_code']}",
+        "匹配时间": row["created_at"],
+        "证据摘要": digest,
+    }
+
+
+# ---------- 执行工具 ----------
+
+
+@register_tool(
+    "run_match", "为学生与指定岗位发起一次完整人岗匹配（含证据链）", MatchRunArgs, card_type="match"
+)
+def h_run_match(args: MatchRunArgs, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    job = _resolve_job(args.job_code, args.job_keyword)
+    ambiguous = _maybe_ambiguous(job)
+    if ambiguous:
+        return ambiguous
+    result = run_match(sid, job["职位编码"], None)
+    conn = get_conn()
+    try:
+        record_id = save_match_result(conn, sid, job["职位编码"], "single", result)
+    finally:
+        conn.close()
+    return {
+        "status": "done",
+        "match_result_id": record_id,
+        "岗位": job["职位名称"],
+        "公司": job.get("公司全称", ""),
+        "总分": _num(result["总分"]),
+        "匹配等级": result["匹配等级"],
+        "维度得分": {d["维度"]: _num(d["得分"]) for d in result["dimensions"]},
+        "命中技能": result["技能匹配"]["matched_skills"],
+        "缺失技能": result["技能匹配"]["missing_skills"][:8],
+        "详情路由": f"/match?match_id={record_id}&student_id={sid}&job_code={job['职位编码']}",
+        "依据": "本次匹配结果",
+    }
+
+
+def _report_chain(student_id: int, job_code: str, progress) -> dict:
+    """与 POST /api/reports 任务主体同链路：生成 → 完整性检查 → 入库。"""
+    report = generate_report(student_id, job_code, None, progress=progress)
+    progress(95, "检查报告完整性并保存")
+    completeness = check_completeness(report)
+    report_id = save_report(student_id, job_code, report, completeness)
+    return {"id": report_id, "complete": completeness.get("complete", True)}
+
+
+@register_tool(
+    "create_report",
+    "为学生与指定岗位生成生涯报告（写操作，需用户确认；耗时约 1 分钟）",
+    ReportCreateArgs,
+    requires_confirm=True,
+    async_task=True,
+    card_type="report",
+)
+def h_create_report(args: ReportCreateArgs, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    job = _resolve_job(args.job_code, args.job_keyword)
+    ambiguous = _maybe_ambiguous(job)
+    if ambiguous:
+        return ambiguous
+    # 经统一执行器脱离请求生命周期执行，Agent 循环轮询 tasks 表（与前端轮询同一进度语义）
+    task_id = submit_task_detached(
+        "report",
+        {"student_id": sid, "job_code": job["职位编码"]},
+        lambda progress: _report_chain(sid, job["职位编码"], progress),
+    )
+    return {"status": "started", "task_id": task_id, "岗位": job["职位名称"]}
+
+
+@register_tool(
+    "optimize_resume",
+    "简历优化 Skill：读取已保存的原始简历与目标岗位，按内置模板改写并输出优化后的 docx（写操作，需用户确认；只基于原简历已有事实，不编造经历）",
+    ResumeOptimizeArgs,
+    requires_confirm=True,
+    async_task=True,
+    card_type="resume",
+    skill="简历优化",
+    artifact="docx",
+)
+def h_optimize_resume(args: ResumeOptimizeArgs, ctx: AgentContext, emit) -> dict:
+    """简历优化 Skill：校验学生/岗位/原始简历/模板后创建异步任务（docx 产物）。"""
+    from server.app.services.resume_skill import TEMPLATES_BY_ID, run_optimize_task
+    from server.app.services.resume_store import latest_upload
+
+    sid = _resolve_student(args, ctx)
+    job = _resolve_job(args.job_code, args.job_keyword)
+    ambiguous = _maybe_ambiguous(job)
+    if ambiguous:
+        return ambiguous
+    if latest_upload(sid) is None:
+        raise ToolError("当前学生还没有保存的原始简历，请先在我的画像上传简历后再试")
+    tpl = TEMPLATES_BY_ID.get((args.template_id or "tech").strip())
+    if tpl is None:
+        raise ToolError(f"简历模板不存在：{args.template_id}，可选：{'、'.join(TEMPLATES_BY_ID)}")
+    task_id = submit_task_detached(
+        "resume_optimize",
+        {"student_id": sid, "job_code": job["职位编码"], "template_id": tpl["id"]},
+        lambda progress: run_optimize_task(
+            sid, job["职位编码"], tpl["id"], progress=progress
+        ),
+    )
+    return {
+        "status": "started",
+        "task_id": task_id,
+        "岗位": job["职位名称"],
+        "模板": tpl["name"],
+        "说明": "正在按岗位改写并渲染简历，约 30-60 秒",
+    }
+
+
+@register_tool(
+    "start_mock_interview",
+    "启动一次语音模拟面试（写操作，需用户确认；创建会话并跳转面试页；约 6 题，含 1-2 次追问）",
+    MockInterviewArgs,
+    requires_confirm=True,
+    card_type="navigate",
+    skill="模拟面试",
+    artifact="interview_session",
+)
+def h_start_mock_interview(args: MockInterviewArgs, ctx: AgentContext, emit) -> dict:
+    """模拟面试 Skill：校验学生/岗位/报告归属后创建会话与第一题，返回跳转路由。"""
+    from server.app.services.interview import MODES, create_session
+
+    sid = _resolve_student(args, ctx)
+    job = _resolve_job(args.job_code, args.job_keyword)
+    ambiguous = _maybe_ambiguous(job)
+    if ambiguous:
+        return ambiguous
+    mode = (args.mode or "technical").strip()
+    if mode not in MODES:
+        raise ToolError(f"不支持的面试类型：{mode}，可选：{'、'.join(MODES)}")
+    try:
+        payload = create_session(sid, job["职位编码"], mode, args.report_id)
+    except Exception as exc:  # noqa: BLE001 业务/LLM 异常回填给 LLM 自纠
+        raise ToolError(str(exc)) from exc
+    route = (
+        f"/interview?session_id={payload['session_id']}&student_id={sid}"
+        f"&job_code={job['职位编码']}"
+    )
+    return {
+        "status": "done",
+        "session_id": payload["session_id"],
+        "route": route,
+        "岗位": job["职位名称"],
+        "模式": payload["mode_label"],
+        "首题": (payload.get("current_question") or {}).get("question", ""),
+        "依据": "本次模拟面试",
+        "说明": "已创建模拟面试会话并跳转面试页",
+    }
+
+
+@register_tool(
+    "get_interview_summary",
+    "查询最近一次已完成模拟面试的评估摘要（总分/四维得分/薄弱技能/建议）",
+    InterviewSummaryArgs,
+    card_type="interview",
+)
+def h_interview_summary(args: InterviewSummaryArgs, ctx: AgentContext, emit) -> dict:
+    """读取最近一次已完成模拟面试的评估摘要，供主 Agent 解释结果。"""
+    from server.app.services.interview import list_sessions, session_payload
+
+    sid = _resolve_student(args, ctx)
+    sessions = list_sessions(sid)
+    finished = next((s for s in sessions if s["status"] == "finished" and s.get("overall_score") is not None), None)
+    if finished is None:
+        raise ToolError("当前学生还没有已完成评估的模拟面试，请先到求职准备完成一次")
+    detail = session_payload(finished["session_id"], sid)
+    ev = detail.get("evaluation") or {}
+    dims = {d.get("dimension"): d.get("score") for d in ev.get("dimensions") or []}
+    return {
+        "status": "done",
+        "session_id": detail["session_id"],
+        "岗位": detail["职位名称"],
+        "面试类型": detail["mode_label"],
+        "总分": ev.get("overall_score"),
+        "维度得分": dims,
+        "摘要": ev.get("summary", ""),
+        "优势": (ev.get("strengths") or [])[:4],
+        "短板": (ev.get("weaknesses") or [])[:4],
+        "薄弱技能": ev.get("weak_skills") or [],
+        "建议": (ev.get("next_steps") or [])[:3],
+        "详情路由": f"/interview?session_id={detail['session_id']}&student_id={sid}",
+        "依据": "本次模拟面试评估",
+        "完成时间": detail.get("ended_at", ""),
+    }
+
+
+@register_tool(
+    "get_plan_tasks",
+    "查询成长计划任务清单（含 task_id/映射技能/画像同步状态）",
+    StudentRef,
+)
+def h_plan_tasks(args: StudentRef, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    out = []
+    for p in list_plans(sid)[:3]:
+        detail = get_plan(p["id"])
+        out.append({
+            "计划id": p["id"],
+            "标题": p["title"],
+            "任务": [
+                {"task_id": t["id"], "事项": t["事项"], "状态": t["status"],
+                 "映射技能": t.get("skill_tags", []), "已同步画像": bool(t.get("synced_at"))}
+                for t in detail["任务"]
+            ],
+        })
+    return {"计划": out}
+
+
+@register_tool(
+    "sync_profile_from_task",
+    "把已完成任务映射的技能同步进学生画像（写操作，需用户确认；确定性更新，无 LLM）",
+    TaskRef,
+    requires_confirm=True,
+    card_type="sync",
+)
+def h_sync_profile(args: TaskRef, ctx: AgentContext, emit) -> dict:
+    """同步任务技能到画像：校验任务归属当前学生（防跨学生写入）。"""
+    conn = get_conn()
+    try:
+        ensure_learning_tables(conn)
+        row = conn.execute(
+            "SELECT p.student_id FROM learning_tasks t JOIN learning_plans p ON p.id = t.plan_id"
+            " WHERE t.id = ?",
+            (int(args.task_id),),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise ToolError(f"学习任务不存在：{args.task_id}")
+    if ctx.default_student_id and row["student_id"] != ctx.default_student_id:
+        raise ToolError(f"任务 {args.task_id} 不属于当前学生，禁止同步")
+    try:
+        return sync_task_to_profile(args.task_id)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+ROUTES = {
+    "/match", "/reports", "/students", "/jobs", "/graph", "/insights", "/student",
+    "/explore", "/prep", "/plan", "/interview", "/workbench",
+}
+NAV_PARAM_KEYS = {"student_id", "job_code", "match_id", "report_id", "session_id"}
+
+
+@register_tool(
+    "navigate",
+    "跳转到指定页面查看详情（可带 student_id/job_code/match_id 参数定位）",
+    NavigateArgs,
+    card_type="navigate",
+)
+def h_navigate(args: NavigateArgs, ctx: AgentContext, emit) -> dict:
+    if args.route not in ROUTES:
+        raise ToolError(f"不支持的路由：{args.route}，可选：{'、'.join(sorted(ROUTES))}")
+    params = {k: str(v) for k, v in (args.params or {}).items() if k in NAV_PARAM_KEYS and str(v).strip()}
+    query = "&".join(f"{k}={v}" for k, v in params.items())
+    route = f"{args.route}?{query}" if query else args.route
+    return {"route": route, "card_type_hint": "navigate"}
+
+
+# ---------- 注册表 ----------
+
+# 注册表由 @register_tool 装饰器自动收集（声明即注册）；以下为只读视图
+TOOLS: list[ToolSpec] = list(_REGISTERED_TOOLS)
+TOOLS_BY_NAME = {t.name: t for t in TOOLS}
+if len(TOOLS_BY_NAME) != len(TOOLS):
+    raise RuntimeError("Agent 工具注册表存在重名工具")
+
+
+def tool_schemas() -> list[dict]:
+    """注册表 → OpenAI tools 格式；描述由元数据自动补齐约束后缀。"""
+    out = []
+    for t in TOOLS:
+        schema = t.args_model.model_json_schema()
+        schema.pop("title", None)
+        for prop in schema.get("properties", {}).values():
+            prop.pop("title", None)
+        schema.pop("$defs", None)
+        out.append({
+            "type": "function",
+            "function": {"name": t.name, "description": t.effective_description, "parameters": schema},
+        })
+    return out
+
+
+def validate_args(spec: ToolSpec, arguments: str) -> BaseModel:
+    """参数二次校验：JSON 解析 + Pydantic 模型。失败抛 ToolError 供回填自纠。"""
+    try:
+        raw = json.loads(arguments or "{}")
+    except json.JSONDecodeError as exc:
+        raise ToolError(f"参数不是合法 JSON：{exc}") from exc
+    try:
+        return spec.args_model.model_validate(raw)
+    except ValidationError as exc:
+        raise ToolError(f"参数校验失败：{exc.errors()[0].get('msg', '')}（字段 {exc.errors()[0].get('loc', '')}）") from exc

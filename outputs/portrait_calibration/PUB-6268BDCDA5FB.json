@@ -1,0 +1,46 @@
+{
+  "job_code": "PUB-6268BDCDA5FB",
+  "岗位信息": {
+    "职位名称": "Agent开发工程师（全栈）",
+    "工作地址": "北京",
+    "薪资范围": "面议",
+    "所属行业": "互联网",
+    "公司全称": "北京三快在线科技有限公司",
+    "来源类型": "public_manual"
+  },
+  "JD原文": "岗位职责：1、设计和构建BA Agent的核心Agent架构——任务分解、工具调用、多Agent编排、执行引擎；2、开发Skill（能力单元）运行时框架：Skill注册、路由分发、执行监控、结果聚合；设计长链任务的可靠性保障机制：状态持久化、断点续跑、异常恢复、超时治理；3、设计受控推理框架：通过流程编排、输出Schema校验、关键步骤确定性锚点限制不可控发散；构建流程稳定性保障体系与分层容错降级机制；4、设计和优化Prompt Engineering体系，将业务SOP结构化为高质量Prompt模版或Skill；构建Trace采集与能力资产化系统；5、开发模型评测与质量保障体系，优化模型调用链路（成本控制、延迟优化、多模型路由）；构建通用化计算引擎，集成Hive/数仓/BI与API/MCP。 任职要求：精通Python，熟悉Go/Java/Rust至少一门；深度理解LLM推理、Prompt Engineering、Fine-tuning并有实际大模型应用开发经验；理解ReAct、Plan-and-Execute、多Agent协作、Tool Calling、MCP等Agent架构与设计模式；熟悉SQL/Hive/Spark/数仓；2年以上后端或全栈开发经验，其中至少1年大模型或AI应用开发经验；有Agent系统从0到1建设经验者优先。",
+  "岗位画像": {
+    "岗位名称": "Agent开发工程师（全栈）",
+    "专业技能": [
+      "Python：精通Python",
+      "Go/Java/Rust：熟悉Go/Java/Rust至少一门",
+      "LLM推理：深度理解LLM推理",
+      "Prompt Engineering：深度理解Prompt Engineering并有实际大模型应用开发经验",
+      "Fine-tuning：深度理解Fine-tuning并有实际大模型应用开发经验",
+      "Agent架构与设计模式：理解ReAct、Plan-and-Execute、多Agent协作、Tool Calling、MCP等Agent架构与设计模式",
+      "SQL/Hive/Spark/数仓：熟悉SQL/Hive/Spark/数仓",
+      "后端或全栈开发：2年以上后端或全栈开发经验",
+      "大模型或AI应用开发：至少1年大模型或AI应用开发经验",
+      "Agent系统建设：有Agent系统从0到1建设经验者优先"
+    ],
+    "证书要求": [],
+    "创新能力": "岗位未明确说明",
+    "学习能力": "岗位未明确说明",
+    "抗压能力": "岗位未明确说明",
+    "沟通能力": "岗位未明确说明",
+    "实习能力": "岗位未明确说明",
+    "画像依据": [
+      "精通Python，熟悉Go/Java/Rust至少一门",
+      "深度理解LLM推理、Prompt Engineering、Fine-tuning并有实际大模型应用开发经验",
+      "理解ReAct、Plan-and-Execute、多Agent协作、Tool Calling、MCP等Agent架构与设计模式",
+      "熟悉SQL/Hive/Spark/数仓",
+      "2年以上后端或全栈开发经验，其中至少1年大模型或AI应用开发经验",
+      "有Agent系统从0到1建设经验者优先"
+    ]
+  },
+  "校准状态": "确认（没改动）",
+  "校准人": "开发组（AI辅助核对）",
+  "校准日期": "2026-12-20",
+  "修改字段": [],
+  "校准说明": "对照 JD 原文逐字段核对：Python、Go/Java/Rust、LLM 推理、Prompt Engineering、Fine-tuning、Agent 架构、SQL/Hive/Spark 均与原文一致，未改动"
+}

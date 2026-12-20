@@ -1,0 +1,13 @@
+﻿指标,数值
+jd_jobs,719
+jd_chunks,59
+jd_tokens,9998
+jd_cost,0.01
+jd_fail,0
+kb_files,0
+kb_chunks,0
+kb_tokens,0
+kb_cost,0.0
+model,text-embedding-v3
+dim,1024
+耗时(秒),2.6

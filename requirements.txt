@@ -1,0 +1,14 @@
+# 运行时依赖（sx3001 环境实测版本，Python 3.11）
+# 安装：python -m pip install -r requirements.txt
+# 密钥不写入本文件：复制 .env.example 为 .env 后填入自己的密钥
+fastapi==0.142.4
+uvicorn==0.54.0
+pydantic==2.14.1
+httpx==0.28.1
+python-docx==1.2.0
+pypdf==7.1.0
+python-multipart==0.0.32
+numpy==2.4.6
+sse-starlette==3.7.1
+dashscope==2.1.6
+websockets==17.2

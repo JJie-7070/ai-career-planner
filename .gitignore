@@ -1,0 +1,70 @@
+# 密钥与环境变量
+.env
+*.env
+
+# 数据文件（原始数据与处理数据不入库；评估集 data/evaluation/ 保留入库）
+data/raw/
+data/processed/
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+
+# 微调本地模型权重与 LoRA 产物（体积大，不入库；根目录锚定，避免误伤 server/app/models/ 源码）
+/models/
+outputs/distill_lora/
+outputs/distill_lora_v2/
+outputs/distill_lora_v3/
+outputs/merged_v3/
+outputs/gguf_v3/
+
+# llama.cpp 本地工具链（convert 脚本等，中间产物）
+.tools/
+
+# 训练监控运行日志（中间产物）
+outputs/training_monitor.log
+
+# 个人简历文件（隐私，不入库）
+outputs/*.pdf
+
+# 本地生成的学生简历与走查产物（含个人信息与中间结果，不入库）
+outputs/学生简历/
+scripts/generate_sample_resumes.py
+
+# 课程材料、答辩交付件与本地证据（不随公开仓库分发）
+/命题要求.txt
+/课程设计开题答辩评分标准.docx
+/课程设计开题答辩PPT内容说明.pptx
+docs/deliverables/*.pptx
+docs/deliverables/evidence/
+
+# 本地生成的示例文档（非运行必需）
+outputs/*.docx
+
+# 本地 AI 协作规则与内部交接文档（仅本地保留）
+.trae/
+CLAUDE.md
+docs/交接文档.md
+
+# 本地截图
+.screenshots/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# 前端
+web/node_modules/
+web/dist/
+
+# 设计草稿与预览图（中间产物）
+.drafts/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+
+# Office 临时文件
+~$*

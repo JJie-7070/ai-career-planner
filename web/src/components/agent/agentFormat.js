@@ -1,0 +1,102 @@
+// Agent 面板展示层工具（从 AgentPanel.vue 抽出）：标签映射、参数格式化、Markdown 渲染。
+// 仅做纯展示转换，不持有任何状态，便于单测与复用。
+import DOMPurify from 'dompurify'
+import { marked } from 'marked'
+
+marked.setOptions({ breaks: true })
+
+export const TOOL_LABELS = {
+  get_student_summary: '查询画像摘要',
+  get_match_history: '查询匹配历史',
+  get_report_status: '查询报告状态',
+  get_plan_status: '查询计划进度',
+  get_plan_tasks: '查询计划任务',
+  get_direction_top: '方向推荐',
+  get_match_detail: '查询匹配证据',
+  get_interview_summary: '查询面试评估',
+  run_match: '人岗匹配',
+  create_report: '生成生涯报告',
+  sync_profile_from_task: '同步技能到画像',
+  optimize_resume: '简历优化',
+  start_mock_interview: '模拟面试',
+  navigate: '页面跳转',
+}
+
+export const ROUTE_LABELS = {
+  '/workbench': '工作台',
+  '/student': '我的画像',
+  '/explore': '探方向',
+  '/match': '人岗匹配',
+  '/reports': '生涯报告',
+  '/prep': '求职准备',
+  '/interview': '模拟面试',
+  '/plan': '成长计划',
+}
+
+export const routeLabel = (path) => ROUTE_LABELS[String(path || '').split('?')[0]] || '目标页面'
+export const toolLabel = (tool) => TOOL_LABELS[tool] || '处理请求'
+export const confirmName = (tool) => toolLabel(tool)
+
+// 确认卡只展示用户能理解的业务参数，隐藏内部编号/编码（岗位用提问内容与描述表达）
+export const formatArgs = (args) => {
+  const parts = []
+  const kw = args?.job_keyword
+  if (kw) parts.push(`岗位：${kw}`)
+  if (args?.mode) parts.push(`类型：${args.mode === 'general' ? '综合面' : '技术面'}`)
+  return parts.join(' ｜ ')
+}
+
+// 流式预览隐藏尾部的【后续操作】JSON 块，避免用户看到原始协议内容闪现
+export const FOLLOWUP_START = '【后续操作】'
+export const stripStreamTail = (raw) => {
+  const idx = raw.indexOf(FOLLOWUP_START)
+  if (idx >= 0) return raw.slice(0, idx)
+  for (let k = Math.min(raw.length, FOLLOWUP_START.length - 1); k > 0; k--) {
+    if (raw.endsWith(FOLLOWUP_START.slice(0, k))) return raw.slice(0, -k)
+  }
+  return raw
+}
+
+// 展示层净化：历史会话文本可能含岗位编码（CC/CCL 开头内部编号），对用户无意义。
+// 表格中连带删除"职位编码"列头，避免空列对不上。
+export const cleanCode = (t) =>
+  t
+    .replace(/职位编码[ \t]*\|/g, '')
+    .replace(/\|[ \t]*CC[A-Z0-9]{8,}[ \t]*\|/g, '|')
+    .replace(/CC[A-Z0-9]{8,}/g, '')
+    // 仅合并同一行内的空单元格；不能用 \s，否则会把 |\n| 的表格行折叠成一行
+    .replace(/\|[ \t]*\|/g, '| ')
+    // 历史消息兜底：把内部表名/工具名/算法术语换成面向学生的说法
+    .replace(/match_result\s*#?\d*/gi, '匹配记录')
+    .replace(/interview_session\s*#?\d*/gi, '模拟面试')
+    .replace(/report\s*#\d+/gi, '生涯报告')
+    .replace(/get_match_history/g, '匹配历史')
+    .replace(/get_match_detail/g, '匹配证据')
+    .replace(/get_student_summary/g, '画像摘要')
+    .replace(/get_direction_top/g, '方向推荐')
+    .replace(/get_report_status/g, '报告状态')
+    .replace(/get_plan_status/g, '计划进度')
+    .replace(/get_plan_tasks/g, '计划任务')
+    .replace(/get_interview_summary/g, '面试评估')
+    .replace(/\ballow_llm\b/g, '')
+    .replace(/长尾归一/g, '技能名称识别')
+    .replace(/未归一/g, '暂未识别')
+    .replace(/诚实拒绝，?/g, '')
+    .replace(/词表/g, '标准技能')
+    .replace(/岗位池/g, '可推荐岗位')
+    .replace(/矩阵推荐/g, '方向推荐')
+    .replace(/中性分/g, '居中水平')
+
+// Markdown 渲染：表格/加粗/链接 → 真实元素；站内链接参数中的岗位编码先遮蔽
+// 避免 cleanCode 破坏 href；输出经 DOMPurify 净化（marked 新版无内置 sanitize）
+export const renderMd = (raw) => {
+  const text = String(raw ?? '')
+  const urls = []
+  // 占位符只用 ASCII 字母数字下划线：marked 会对 href 中的非 ASCII 字符做百分号编码
+  const masked = text.replace(/\]\((\/[^)\s]*)\)/g, (_, u) => {
+    urls.push(u)
+    return `](SITEURLPLACEHOLDER${urls.length - 1}END)`
+  })
+  const html = DOMPurify.sanitize(marked.parse(cleanCode(masked)))
+  return html.replace(/SITEURLPLACEHOLDER(\d+)END/g, (_, i) => urls[Number(i)] ?? '')
+}

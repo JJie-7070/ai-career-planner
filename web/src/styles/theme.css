@@ -1,0 +1,228 @@
+/* ============================================================
+   全局主题：中性极简 · 纯白底 + 近黑强调
+   原则：白卡片 + 1px 浅灰边框 + 极淡阴影；文字三级对齐 EP 标准；
+   语义色（成功/警告/危险）保留 EP 默认；浅色下 EP 默认样式可用，
+   仅覆盖主色变量与少量微调。
+   ============================================================ */
+
+:root {
+  /* ---- 近黑强调色（灰阶 light 系列按 EP 混白比例推导） ---- */
+  --el-color-primary: #1f2329;
+  --el-color-primary-light-3: #626569;
+  --el-color-primary-light-5: #8f9194;
+  --el-color-primary-light-7: #bcbdbf;
+  --el-color-primary-light-8: #d4d5d6;
+  --el-color-primary-light-9: #ebecee;
+  --el-color-primary-dark-2: #191c20;
+
+  /* ---- 文字三级（EP 标准） ---- */
+  --el-text-color-primary: #1f2329;
+  --el-text-color-regular: #4e5969;
+  --el-text-color-secondary: #86909c;
+  --el-text-color-placeholder: #b0b6bf;
+
+  /* ---- 旧变量名重定义（兼容历史引用，值已转为深色） ---- */
+  --warm-text: #1f2329;
+  --warm-text-secondary: #4e5969;
+  --warm-text-muted: #86909c;
+  --warm-accent: #1f2329;
+
+  /* ---- 表面 token：白卡 + 浅灰边 + 极淡阴影 ---- */
+  --glass-bg: #ffffff;
+  --glass-border: #e5e7eb;
+  --glass-shadow: 0 1px 3px rgba(16, 24, 40, 0.06);
+  --glass-radius: 10px;
+
+  /* Element 基础变量 */
+  --el-border-radius-base: 8px;
+  --el-font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+    "Source Han Sans SC", "Noto Sans SC", system-ui, -apple-system, "Segoe UI",
+    Roboto, sans-serif;
+
+  /* ---- 表格浅色变量 ---- */
+  --el-table-header-bg-color: #f7f8fa;
+  --el-table-header-text-color: #4e5969;
+  --el-table-border-color: #ebeef2;
+  --el-table-row-hover-bg-color: #f7f8fa;
+}
+
+body {
+  color: var(--warm-text);
+  font-family: var(--el-font-family);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------------- 卡片：默认扁平（D2 单容器内的卡无独立视觉边界） ---------------- */
+.el-card {
+  background: #ffffff;
+  border: none;
+  border-radius: 10px;
+  box-shadow: none;
+  color: var(--warm-text);
+}
+.el-card__header {
+  background: transparent;
+  border-bottom: 1px solid #eef0f3;
+}
+
+/* ---------------- 单容器（D2）：一页一张白卡，卡内小节靠 header 细线分隔 ---------------- */
+.page-sheet {
+  background: #ffffff;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+  padding: 4px 20px 16px;
+}
+.page-sheet .el-card {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+.page-sheet .el-card + .el-card {
+  margin-top: 4px;
+}
+
+/* ---------------- 表格：白底浅灰分隔 ---------------- */
+.el-table {
+  --el-table-bg-color: #ffffff;
+  --el-table-tr-bg-color: transparent;
+  --el-table-text-color: #303338;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
+  background: #fafbfc;
+}
+.el-table__inner-wrapper::before {
+  background-color: transparent !important;
+}
+
+/* ---------------- 弹层：白底（EP 默认），统一圆角与遮罩 ---------------- */
+.el-dialog,
+.el-message-box {
+  border-radius: var(--glass-radius);
+}
+.el-overlay {
+  background-color: rgba(16, 24, 40, 0.4);
+}
+.el-loading-mask {
+  background-color: rgba(255, 255, 255, 0.72);
+}
+
+/* ---------------- 描述列表：浅灰 label 底 ---------------- */
+.el-descriptions {
+  border-radius: 10px;
+  overflow: hidden;
+}
+.el-descriptions--border .el-descriptions__cell.el-descriptions__label {
+  background: #f7f8fa;
+  color: #4e5969;
+}
+
+/* ---------------- 标签页：药丸样式（浅色版） ---------------- */
+/* padding 用 !important 锁定：EP 的 nth-child/last-child 方向性清零规则特异性更高，会破坏药丸对称 */
+.el-tabs__item {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: #4e5969;
+  height: 34px;
+  padding: 0 16px !important;
+  margin: 0 4px;
+  border-radius: 8px;
+  transition: background-color 0.12s, color 0.12s;
+}
+.el-tabs__item:hover {
+  color: #1f2329;
+  background: #f5f6f8;
+}
+.el-tabs__item.is-active {
+  color: #1f2329;
+  background: #e9ebee;
+  font-weight: 600;
+}
+.el-tabs__active-bar {
+  background-color: #1f2329;
+  height: 2.5px;
+  border-radius: 2px;
+}
+
+/* ---------------- 标签：EP 默认浅底，仅统一最小字号 ---------------- */
+.el-tag {
+  font-size: 13px;
+}
+.el-check-tag {
+  border-radius: 6px;
+  padding: 2px 10px;
+}
+.el-check-tag.el-check-tag.is-checked,
+.el-check-tag.el-check-tag.is-checked:hover {
+  background-color: #e9ebee;
+  color: #1f2329;
+  font-weight: 600;
+}
+.el-check-tag.el-check-tag:hover {
+  background: #f5f6f8;
+  color: #1f2329;
+}
+
+/* ---------------- 上传拖拽区 ---------------- */
+.el-upload-dragger {
+  background: #ffffff;
+  border: 1.5px dashed #c9cdd4;
+  border-radius: var(--glass-radius);
+  transition: border-color 0.12s, background 0.12s;
+}
+.el-upload-dragger:hover {
+  border-color: #1f2329;
+  background: #fafbfc;
+}
+
+/* ---------------- 提示条：统一圆角 ---------------- */
+.el-alert {
+  border-radius: 10px;
+}
+
+/* ---------------- 步骤条未激活标题 ---------------- */
+.el-step__title.is-wait,
+.el-step__description.is-wait {
+  color: #86909c;
+}
+
+/* ---------------- 空状态 ---------------- */
+.el-empty__description p {
+  color: var(--warm-text-muted);
+}
+
+/* ---------------- 滚动条 ---------------- */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #d0d3d9;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #b8bcc4;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ---------------- 通用工具类 ---------------- */
+.glass {
+  background: #ffffff;
+  border: none;
+  box-shadow: var(--glass-shadow);
+}
+.glass-strong {
+  background: #ffffff;
+  border: 1px solid var(--glass-border);
+}
+.warm-num {
+  color: var(--warm-accent);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}

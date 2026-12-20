@@ -1,0 +1,253 @@
+<template>
+  <!-- 用户消息 -->
+  <div v-if="m.kind === 'user'" class="ap-msg user">{{ m.text }}</div>
+
+  <!-- 助手文本（Markdown 渲染 + 回复下方快捷操作） -->
+  <div v-else-if="m.kind === 'text'" class="ap-text-block">
+    <div class="ap-msg bot md" v-html="renderMd(m.text)"></div>
+    <div v-if="m.followups && m.followups.length" class="ap-follow">
+      <span
+        v-for="(f, fi) in m.followups"
+        :key="fi"
+        class="chip follow-chip"
+        :title="f.type === 'route' ? '跳转页面' : '填入输入框'"
+        @click="$emit('followup', f)"
+      >{{ f.label }}</span>
+    </div>
+  </div>
+
+  <!-- 流式渲染中 -->
+  <div v-else-if="m.kind === 'stream'" class="ap-msg bot md streaming" v-html="renderMd(m.text)"></div>
+
+  <!-- 跳转提示 -->
+  <div v-else-if="m.kind === 'nav'" class="ap-msg dim">
+    已为你打开 <a @click="router.push(m.route)">「{{ routeLabel(m.route) }}」</a>
+  </div>
+
+  <!-- 错误 -->
+  <div v-else-if="m.kind === 'error'" class="ap-msg err">⚠ {{ m.text }}</div>
+
+  <!-- 任务卡：进行中 -->
+  <div v-else-if="m.kind === 'progress'" class="ap-card">
+    <div class="tc-head">{{ m.title }}<span class="tc-state run">{{ m.stage || '执行中' }}</span></div>
+    <el-progress :percentage="m.progress ?? 0" :stroke-width="8" />
+  </div>
+
+  <!-- 任务卡：匹配结果 -->
+  <div v-else-if="m.kind === 'match'" class="ap-card">
+    <div class="tc-head">人岗匹配 · {{ m.payload.岗位 }}<span class="tc-state ok">完成</span></div>
+    <div class="tc-row"><span class="k">综合得分</span><span class="v">{{ m.payload.总分 }}</span>
+      <span class="tc-total">{{ m.payload.匹配等级 }}</span></div>
+    <div class="tc-dim">
+      <span v-for="(v, k) in m.payload.维度得分" :key="k">{{ k }} {{ v }}</span>
+    </div>
+    <div class="tc-dim" v-if="m.payload.缺失技能?.length">
+      <span class="miss">缺失：{{ m.payload.缺失技能.join('、') }}</span>
+    </div>
+    <div class="tc-link">
+      <a @click="router.push(m.payload.详情路由)">查看证据链</a>
+    </div>
+  </div>
+
+  <!-- 任务卡：报告 -->
+  <div v-else-if="m.kind === 'report'" class="ap-card">
+    <div class="tc-head">生涯报告<span class="tc-state ok">完成</span></div>
+    <div class="tc-row"><span class="k">状态</span>
+      <span class="v">{{ m.payload.complete ? '内容完整，可查看' : '部分内容缺失，可查看' }}</span></div>
+    <div class="tc-link">
+      <a @click="router.push(`/reports?report_id=${m.payload['报告id']}`)">打开报告</a>
+    </div>
+  </div>
+
+  <!-- 任务卡：简历优化 Skill 产物 -->
+  <div v-else-if="m.kind === 'resume'" class="ap-card">
+    <div class="tc-head">简历优化<span class="tc-state ok">完成</span></div>
+    <div class="tc-row"><span class="k">目标岗位</span><span class="v">{{ m.payload.岗位 }}</span></div>
+    <div class="tc-row">
+      <span class="k">模板 / 改写</span>
+      <span class="v">{{ m.payload.template_name || '内置模板' }} · {{ m.payload.changes ?? 0 }} 处</span>
+      <span class="tc-total" v-if="m.payload.rejected">未采用 {{ m.payload.rejected }} 处</span>
+    </div>
+    <div class="tc-link">
+      <a @click="router.push(m.payload['详情路由'])">查看改写对比并下载</a>
+    </div>
+  </div>
+
+  <!-- 任务卡：模拟面试评估摘要 -->
+  <div v-else-if="m.kind === 'interview'" class="ap-card">
+    <div class="tc-head">模拟面试评估<span class="tc-state ok">已完成</span></div>
+    <div class="tc-row">
+      <span class="k">{{ m.payload.岗位 }} · {{ m.payload.面试类型 }}</span>
+      <span class="v tc-total">{{ m.payload.总分 }} 分</span>
+    </div>
+    <div class="tc-dim" v-if="m.payload.维度得分">
+      <span v-for="(v, k) in m.payload.维度得分" :key="k">{{ k }} {{ v }}</span>
+    </div>
+    <div class="tc-row" v-if="m.payload.薄弱技能?.length">
+      <span class="k">薄弱技能</span>
+      <span class="v">{{ m.payload.薄弱技能.join('、') }}</span>
+    </div>
+    <div class="tc-link">
+      <a @click="router.push(m.payload['详情路由'])">查看评估详情</a>
+    </div>
+  </div>
+
+  <!-- 任务卡：方向推荐 -->
+  <div v-else-if="m.kind === 'directions'" class="ap-card">
+    <div class="tc-head">方向推荐指数</div>
+    <div v-for="d in m.payload.方向推荐 || []" :key="d.岗位" class="tc-row">
+      <span class="k">{{ d.岗位 }}</span><span class="v dir-score">{{ d.分数 }}</span>
+    </div>
+  </div>
+
+  <!-- 任务卡：歧义候选 -->
+  <div v-else-if="m.kind === 'ambiguous'" class="ap-card">
+    <div class="tc-head">匹配到多个岗位，请选择</div>
+    <div v-for="c in m.payload.候选岗位 || []" :key="c.职位编码" class="tc-row">
+      <span class="k">{{ c.职位名称 }}｜{{ c.公司全称 }}</span>
+      <el-button
+        size="small"
+        link
+        type="primary"
+        @click="$emit('pick-job', { job_code: c['职位编码'], job_name: c['职位名称'] })"
+      >选这个</el-button>
+    </div>
+  </div>
+
+  <!-- 任务卡：技能同步 -->
+  <div v-else-if="m.kind === 'sync'" class="ap-card">
+    <div class="tc-head">技能已同步到画像<span class="tc-state ok">完成</span></div>
+    <div class="tc-row">
+      <span class="k">已点亮</span>
+      <span class="v">{{ (m.payload.synced_skills || []).join('、') || '（画像中已含该技能）' }}</span>
+    </div>
+    <div class="tc-link"><a @click="router.push('/plan')">打开成长计划</a></div>
+  </div>
+
+  <!-- 确认卡 -->
+  <div v-else-if="m.kind === 'confirm' && !m.handled" class="ap-card confirm">
+    <div class="tc-head">待确认 · {{ confirmName(m.tool) }}</div>
+    <div class="tc-args" v-if="formatArgs(m.arguments)">{{ formatArgs(m.arguments) }}</div>
+    <div class="tc-note">{{ m.描述 }}（将消耗一次 AI 生成）</div>
+    <div class="tc-btns">
+      <el-button size="small" type="primary" :loading="sending" :disabled="sending" @click="$emit('confirm', m, true)">确认执行</el-button>
+      <el-button size="small" :disabled="sending" @click="$emit('confirm', m, false)">取消</el-button>
+    </div>
+  </div>
+  <div v-else-if="m.kind === 'confirm' && m.handled" class="ap-msg dim">
+    {{ m.approved ? '已确认执行' : '已取消' }} · {{ confirmName(m.tool) }}
+  </div>
+</template>
+
+<script setup>
+// Agent 消息渲染子组件：纯展示 + 将用户操作以事件上抛（确认/快捷操作/选择岗位）。
+import { useRouter } from 'vue-router'
+import { confirmName, formatArgs, renderMd, routeLabel } from './agentFormat'
+
+defineProps({
+  m: { type: Object, required: true },
+  sending: { type: Boolean, default: false },
+})
+defineEmits(['confirm', 'followup', 'pick-job'])
+const router = useRouter()
+</script>
+
+<style scoped>
+.ap-msg {
+  border-radius: 14px;
+  padding: 9px 13px;
+  font-size: 14px;
+  line-height: 1.75;
+  margin: 12px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ap-msg.user {
+  width: fit-content;
+  max-width: 78%;
+  margin-left: auto;
+  background: #2b3038;
+  color: #fff;
+  border-radius: 16px 16px 4px 16px;
+  padding: 9px 14px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08);
+}
+.ap-text-block { margin: 18px 0; }
+.ap-msg.bot {
+  background: transparent;
+  color: #303338;
+  padding: 0;
+  border-radius: 0;
+  max-width: 100%;
+  margin: 0;
+  white-space: normal;
+}
+.ap-msg.err {
+  background: #fdf2f2;
+  color: #c2554f;
+  border: 1px solid #f3c6c3;
+  font-size: 13px;
+  max-width: 100%;
+}
+.ap-msg.dim {
+  font-size: 12.5px;
+  color: var(--warm-text-muted);
+  margin: 8px 0;
+  padding: 0;
+  white-space: normal;
+}
+.ap-card {
+  background: #fff;
+  border: 1px solid #e7e9ee;
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin: 12px 0;
+  font-size: 13px;
+  box-shadow: 0 2px 10px rgba(16, 24, 40, 0.04);
+  max-width: 100%;
+}
+.confirm { border-style: dashed; border-color: var(--warm-accent, #1f2329); background: #fcfcfd; }
+.tc-head { font-weight: 600; color: var(--warm-text); display: flex; align-items: center; gap: 8px; }
+.tc-state { margin-left: auto; font-size: 11px; border-radius: 999px; padding: 1px 8px; background: #f2f3f5; color: var(--warm-text-muted); }
+.tc-state.ok { background: #e9f4ec; color: #3f9d5c; }
+.tc-state.run { background: #eef1f4; color: var(--warm-text); }
+.tc-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12.5px; }
+.tc-row .k { color: var(--warm-text-muted); }
+.tc-row .v { color: var(--warm-text); font-weight: 600; }
+.tc-total { margin-left: auto; font-weight: 700; color: var(--warm-text); }
+.dir-score { margin-left: auto; }
+.tc-dim { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.tc-dim span { font-size: 11.5px; background: #f2f3f5; border-radius: 999px; padding: 1px 8px; color: var(--warm-text-secondary); }
+.tc-dim .miss { background: #fdf2f2; color: #c2554f; }
+.tc-link { margin-top: 6px; font-size: 12px; color: var(--warm-text-muted); }
+.tc-link a { color: var(--warm-text-secondary); cursor: pointer; text-decoration: underline; }
+.tc-args { font-size: 12.5px; color: var(--warm-text-secondary); margin-top: 6px; }
+.tc-note { font-size: 11.5px; color: var(--warm-text-muted); margin-top: 4px; }
+.tc-btns { margin-top: 10px; display: flex; gap: 8px; }
+
+.ap-msg.md { max-width: 100%; font-size: 14px; line-height: 1.85; }
+.ap-msg.md :deep(p) { margin: 8px 0; }
+.ap-msg.md :deep(p:first-child) { margin-top: 0; }
+.ap-msg.md :deep(p:last-child) { margin-bottom: 0; }
+.ap-msg.md :deep(ul) { margin: 6px 0; padding-left: 22px; }
+.ap-msg.md :deep(ol) { margin: 6px 0; padding-left: 22px; }
+.ap-msg.md :deep(li) { margin: 3px 0; }
+.ap-msg.md :deep(table) { border-collapse: collapse; margin: 10px 0; font-size: 12.5px; max-width: 100%; display: block; overflow-x: auto; }
+.ap-msg.md :deep(th), .ap-msg.md :deep(td) { border: 1px solid #e5e7eb; padding: 4px 9px; text-align: left; }
+.ap-msg.md :deep(th) { background: #f7f8fa; }
+.ap-msg.md :deep(a) { color: var(--warm-text-secondary); text-decoration: underline; cursor: pointer; }
+.ap-msg.md :deep(code) { background: #f2f3f5; border-radius: 4px; padding: 0 4px; font-size: 12px; }
+.ap-msg.md :deep(pre) { background: #f2f3f5; border-radius: 8px; padding: 10px 12px; margin: 8px 0; overflow-x: auto; }
+.ap-msg.md :deep(pre code) { background: transparent; padding: 0; }
+.ap-msg.streaming::after { content: '▍'; color: var(--warm-text-muted); animation: ap-caret 0.9s step-end infinite; }
+@keyframes ap-caret { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .ap-msg.streaming::after { animation: none; } }
+
+.ap-follow { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; padding-left: 0; }
+.follow-chip { font-size: 12px; line-height: 20px; border: 1px solid #e2e5ea; border-radius: 999px; padding: 5px 12px; color: var(--warm-text-secondary); cursor: pointer; background: #fff; transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease; }
+.follow-chip:hover { background: #eef1f4; color: var(--warm-text); border-color: #d5d9df; }
+
+@media (max-width: 768px) {
+  .ap-msg.user { max-width: 88%; }
+}
+</style>
