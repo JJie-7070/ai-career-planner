@@ -180,11 +180,6 @@
         <el-tab-pane label="岗位画像" name="jobs" lazy>
           <JobPortraits embedded />
         </el-tab-pane>
-
-        <!-- 职业图谱 -->
-        <el-tab-pane label="职业图谱" name="graph" lazy>
-          <JobGraph embedded />
-        </el-tab-pane>
       </el-tabs>
 
       <PortraitDrawer v-model="drawerVisible" :job-code="activeCode" />
@@ -234,7 +229,6 @@ import {
   precomputeMatrix,
 } from '../api'
 import JobPortraits from './JobPortraits.vue'
-import JobGraph from './JobGraph.vue'
 import PortraitDrawer from '../components/PortraitDrawer.vue'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
 import { buildSkillMatcher } from '../utils/skillMatch'
@@ -242,7 +236,7 @@ import { buildSkillMatcher } from '../utils/skillMatch'
 const route = useRoute()
 const router = useRouter()
 
-const VALID_TABS = ['directions', 'demand', 'jobs', 'graph']
+const VALID_TABS = ['directions', 'demand', 'jobs']
 const activeTab = ref(VALID_TABS.includes(String(route.query.tab)) ? String(route.query.tab) : 'directions')
 
 const studentId = currentStudentId

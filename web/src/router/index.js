@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
 // 7 项学生主菜单：工作台 / 我的画像 / 探方向 / 人岗匹配 / 生涯报告 / 求职准备 / 成长计划
-// 旧路由兼容：/insights → /explore；/jobs → /explore?tab=jobs；/graph → /explore?tab=graph；
+// 旧路由兼容：/insights → /explore；/jobs → /explore?tab=jobs；/graph → /explore（图谱页已移除）；
 // /students → /student?tab=archive。旧路径保留可跳转，避免报告/Agent 深链失效。
 const routes = [
   { path: '/', redirect: '/workbench' },
@@ -64,7 +64,7 @@ const routes = [
   },
   {
     path: '/graph',
-    redirect: (to) => ({ path: '/explore', query: { ...to.query, tab: 'graph' } }),
+    redirect: (to) => ({ path: '/explore', query: { ...to.query } }),
   },
   {
     path: '/students',

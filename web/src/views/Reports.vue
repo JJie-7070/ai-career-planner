@@ -287,7 +287,7 @@
               <div class="note-text">{{ step.说明 }}</div>
             </el-timeline-item>
           </el-timeline>
-          <el-empty v-else description="图谱中暂无该岗位的发展路径" :image-size="48" />
+          <el-empty v-else description="暂无该岗位的发展路径" :image-size="48" />
           <div class="prose">{{ careerGoal.路径说明 }}</div>
         </el-card>
 

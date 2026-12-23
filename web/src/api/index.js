@@ -106,10 +106,10 @@ export const listStudents = (keyword) =>
 export const deleteStudent = (id) => http.delete(`/students/${id}`)
 export const updateStudentRemark = (id, remark) => http.patch(`/students/${id}/remark`, { remark })
 
-// ---------- 岗位画像与图谱 ----------
+// ---------- 岗位画像与发展路径 ----------
 export const listPortraits = (params) => http.get('/jobs/portraits', { params })
 export const getPortrait = (jobCode) => http.get(`/jobs/portraits/${jobCode}`)
-export const getGraph = () => http.get('/jobs/graph')
+export const getJobPaths = (jobName) => http.get('/jobs/paths', { params: { job_name: jobName } })
 
 // ---------- 人岗匹配 ----------
 export const getWeights = () => http.get('/match/weights')

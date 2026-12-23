@@ -1066,7 +1066,7 @@ def h_refresh_matrix(args: RefreshMatrixArgs, ctx: AgentContext, emit) -> dict:
 
 
 ROUTES = {
-    "/match", "/reports", "/students", "/jobs", "/graph", "/insights", "/student",
+    "/match", "/reports", "/students", "/jobs", "/insights", "/student",
     "/explore", "/prep", "/plan", "/interview", "/workbench",
 }
 NAV_PARAM_KEYS = {"student_id", "job_code", "match_id", "report_id", "session_id"}

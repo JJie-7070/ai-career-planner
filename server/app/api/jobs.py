@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""岗位画像与图谱 API（SubTask 3.5）。
+"""岗位画像与岗位发展路径 API（SubTask 3.5）。
 
 - GET /api/jobs/portraits        画像分页列表（关联 jobs 基本信息，支持关键词/行业过滤）
 - GET /api/jobs/portraits/{code} 单个画像详情（完整 JSON）
-- GET /api/jobs/graph            图谱节点与边（晋升/换岗，节点带画像覆盖标记）
+- GET /api/jobs/paths            岗位发展路径（晋升/换岗，来自 graph_edges）
 """
 
 import json
@@ -14,7 +14,7 @@ from server.app.core.db import get_conn
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
-# 学生端职业图谱过滤：剔除销售/客服/运营/律师等非 CS 噪声节点，保留技术线与项目管理方向
+# 学生端发展路径过滤：剔除销售/客服/运营/律师等非 CS 噪声岗位，保留技术线与项目管理方向
 GRAPH_EXCLUDE_KEYWORDS = (
     "销售", "电话", "客服", "运营", "审核", "律师", "法务", "BD", "大客户",
     "商务", "行政", "人事", "财务", "会计", "专员", "助理",
@@ -81,50 +81,17 @@ def get_portrait(job_code: str) -> dict:
     return data
 
 
-@router.get("/graph")
-def get_graph() -> dict:
-    conn = get_conn()
-    edges = [
-        dict(r)
-        for r in conn.execute(
-            "SELECT edge_type, from_job, to_job, note FROM graph_edges ORDER BY edge_type, from_job"
-        ).fetchall()
-        if _student_graph_allowed(r["from_job"]) and _student_graph_allowed(r["to_job"])
-    ]
-    # 节点 = 全部边端点去重；度数按换岗边（出+入）统计
-    lateral_degree: dict[str, int] = {}
-    nodes_set: set[str] = set()
-    for e in edges:
-        nodes_set.update((e["from_job"], e["to_job"]))
-        if e["edge_type"] == "换岗":
-            lateral_degree[e["from_job"]] = lateral_degree.get(e["from_job"], 0) + 1
-            lateral_degree[e["to_job"]] = lateral_degree.get(e["to_job"], 0) + 1
+@router.get("/paths")
+def get_job_paths(job_name: str = Query("", description="职位名称")) -> dict:
+    """岗位发展路径（晋升/换岗）：与生涯报告共用 graph_edges 确定性查询口径。"""
+    name = (job_name or "").strip()
+    if not name or not _student_graph_allowed(name):
+        return {"job_name": name, "paths": []}
+    from server.app.services.report import get_graph_paths
 
-    # 各职位名称的画像数量（判断节点是否可点击查看画像）
-    coverage = {
-        r["职位名称"]: r["c"]
-        for r in conn.execute(
-            "SELECT j.职位名称, COUNT(*) c FROM job_portraits p "
-            "JOIN jobs j ON p.job_code = j.职位编码 "
-            f"WHERE j.职位名称 IN ({','.join('?' * len(nodes_set))}) GROUP BY j.职位名称",
-            sorted(nodes_set),
-        ).fetchall()
-    }
-    calibrated_names = {
-        r["职位名称"]
-        for r in conn.execute(
-            "SELECT DISTINCT j.职位名称 FROM job_portraits p "
-            "JOIN jobs j ON p.job_code = j.职位编码 WHERE p.is_calibrated = 1"
-        ).fetchall()
-    }
-    conn.close()
-    nodes = [
-        {
-            "name": n,
-            "lateral_degree": lateral_degree.get(n, 0),
-            "portrait_count": coverage.get(n, 0),
-            "calibrated": n in calibrated_names,
-        }
-        for n in sorted(nodes_set)
+    paths = [
+        step.model_dump()
+        for step in get_graph_paths(name)
+        if _student_graph_allowed(step.目标岗位)
     ]
-    return {"nodes": nodes, "edges": edges}
+    return {"job_name": name, "paths": paths}

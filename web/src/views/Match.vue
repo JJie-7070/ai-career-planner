@@ -176,9 +176,6 @@
               <el-tag :type="result.岗位画像已校准 ? 'success' : 'info'">
                 {{ result.岗位画像已校准 ? '岗位画像已人工核对' : '岗位画像为系统生成' }}
               </el-tag>
-              <el-button :icon="'Share'" @click="goGraph">
-                在图谱中查看路径
-              </el-button>
               <el-button :icon="'Edit'" @click="goResumeOptimize">
                 简历优化
               </el-button>
@@ -214,6 +211,26 @@
             </div>
           </el-col>
         </el-row>
+
+        <!-- 发展路径：晋升主线 + 横向换岗（数据来自 graph_edges 确定性查询） -->
+        <h4 class="sec-title">这个岗位的发展路径</h4>
+        <div v-if="pathLoading" class="path-tip">正在读取发展路径…</div>
+        <template v-else-if="jobPaths.length">
+          <div class="path-list">
+            <div v-for="(p, i) in jobPaths" :key="i" class="path-row">
+              <el-tag
+                :type="p.边类型 === '晋升' ? 'success' : 'info'"
+                size="small"
+                effect="plain"
+                class="path-type"
+              >{{ p.边类型 }}</el-tag>
+              <span class="path-target">{{ p.目标岗位 }}</span>
+              <span class="path-note">{{ p.说明 || '暂无说明' }}</span>
+            </div>
+          </div>
+          <div class="path-tip">晋升是主线方向，换岗是可选方向，仅供参考</div>
+        </template>
+        <div v-else class="path-tip">暂无该岗位的公开发展路径数据</div>
 
         <!-- 技能匹配 -->
         <h4 class="sec-title">技能匹配</h4>
@@ -325,10 +342,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { exportMatchHistory, getWeights, listPortraits, listStudents, runMatch, compareMatch, pollTask, getPortrait, getStudent, getMatchHistory, getMatchHistoryById } from '../api'
+import { exportMatchHistory, getWeights, listPortraits, listStudents, runMatch, compareMatch, pollTask, getPortrait, getStudent, getMatchHistory, getMatchHistoryById, getJobPaths } from '../api'
 import RadarChart from '../components/RadarChart.vue'
 import { flow, setFlow, clearFlow } from '../composables/useFlow'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
@@ -430,6 +447,30 @@ const formatChainLine = (item) => {
 }
 const progressColorFn = (v) =>
   v >= 80 ? '#67c23a' : v >= 60 ? '#e6a23c' : '#f56c6c'
+
+// 岗位发展路径：随单岗结果岗位名变化重新查询；无数据时显示空态，不编造
+const jobPaths = ref([])
+const pathLoading = ref(false)
+let pathSeq = 0
+const loadPaths = async (jobName) => {
+  const seq = ++pathSeq
+  jobPaths.value = []
+  if (!jobName) {
+    pathLoading.value = false
+    return
+  }
+  pathLoading.value = true
+  try {
+    const data = await getJobPaths(jobName)
+    if (seq !== pathSeq) return
+    jobPaths.value = data.paths || []
+  } catch {
+    if (seq === pathSeq) jobPaths.value = []
+  } finally {
+    if (seq === pathSeq) pathLoading.value = false
+  }
+}
+watch(() => result.value?.职位名称, (name) => loadPaths(name), { immediate: true })
 
 // ---- 结果可视化 ----
 const scorePct = computed(() => Math.min(100, Math.max(0, Math.round(result.value?.总分 ?? 0))))
@@ -588,14 +629,6 @@ const goReport = () => {
   router.push({
     path: '/reports',
     query: { student_id: studentId.value, job_code: jobCodes.value[0] },
-  })
-}
-
-// 图谱联动（M4）：带岗位名跳图谱页，高亮节点并展示晋升/换岗路径
-const goGraph = () => {
-  router.push({
-    path: '/graph',
-    query: { job_name: result.value?.职位名称 || '' },
   })
 }
 
@@ -795,4 +828,11 @@ onMounted(async () => {
 .evidence-more { color: var(--warm-text-muted); font-size: 12px; }
 .no-evidence { color: var(--warm-text-muted); }
 .tip { margin-top: 10px; font-size: 13px; color: var(--warm-text-muted); }
+.path-list { display: flex; flex-direction: column; }
+.path-row { display: flex; align-items: baseline; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--glass-border); }
+.path-row:last-child { border-bottom: none; }
+.path-type { flex: 0 0 auto; }
+.path-target { font-weight: 600; color: var(--warm-text); min-width: 120px; }
+.path-note { flex: 1; color: var(--warm-text-secondary); font-size: 13px; line-height: 1.7; }
+.path-tip { margin-top: 6px; font-size: 12px; color: var(--warm-text-muted); }
 </style>

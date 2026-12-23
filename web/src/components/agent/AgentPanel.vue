@@ -40,11 +40,11 @@
         <div class="ap-flow-inner">
           <div v-if="!ready" class="ap-loading">正在加载对话…</div>
           <div v-else-if="!messages.length" class="ap-empty">
-            <div class="ap-empty-title">{{ studentId ? '今天想规划什么？' : '先创建画像，或直接问我' }}</div>
+            <div class="ap-empty-title">{{ studentId ? '今天想规划什么？' : '上传简历创建画像，或直接问我' }}</div>
             <div class="ap-empty-desc">
               {{ studentId
                 ? '对我说目标即可，例如“帮我匹配 Java 岗”“把最合适的岗位生成报告”。'
-                : '还没有画像档案。可以到「我的画像」上传简历或填写表单，也可以直接问平台怎么用。' }}
+                : '点输入框右下角“上传简历”即可生成画像；也可以到「我的画像」填写表单，或直接问平台怎么用。' }}
             </div>
           </div>
           <AgentMessage

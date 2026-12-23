@@ -202,3 +202,56 @@ class TestResumeConfirmedChanges:
         )
         updated = update_suggestion_state(doc_id, 0, "ignored")
         assert updated["diff"]["suggestion_states"]["0"]["status"] == "ignored"
+
+
+class TestJobPathsEndpoint:
+    """职业图谱页移除后：岗位发展路径由轻量接口承接（晋升在前、过滤非 CS 噪声）。"""
+
+    def _seed_edges(self):
+        conn = get_conn()
+        try:
+            conn.execute("DELETE FROM graph_edges")
+            conn.executemany(
+                "INSERT INTO graph_edges (edge_type, from_job, to_job, note) VALUES (?, ?, ?, ?)",
+                [
+                    ("换岗", "Java", "前端开发", "转全栈开发：补齐前端框架与页面工程化"),
+                    ("晋升", "Java", "项目经理/主管", "后端技术骨干转项目管理通道"),
+                    ("换岗", "Java", "销售助理", "噪声岗位应被过滤"),
+                    ("换岗", "销售助理", "Java", "非 CS 起点岗位不返回路径"),
+                ],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_paths_promotion_first_and_filters_noise(self):
+        from fastapi.testclient import TestClient
+        from server.app.main import app
+
+        self._seed_edges()
+        client = TestClient(app)
+        res = client.get("/api/jobs/paths", params={"job_name": "Java"})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["job_name"] == "Java"
+        targets = [p["目标岗位"] for p in data["paths"]]
+        assert targets[0] == "项目经理/主管" and data["paths"][0]["边类型"] == "晋升"
+        assert "前端开发" in targets
+        assert "销售助理" not in targets
+
+    def test_paths_empty_for_unknown_or_noise_job(self):
+        from fastapi.testclient import TestClient
+        from server.app.main import app
+
+        self._seed_edges()
+        client = TestClient(app)
+        assert client.get("/api/jobs/paths", params={"job_name": "不存在的岗位"}).json()["paths"] == []
+        assert client.get("/api/jobs/paths", params={"job_name": "销售助理"}).json()["paths"] == []
+        assert client.get("/api/jobs/paths").json()["paths"] == []
+
+    def test_old_graph_endpoint_removed(self):
+        from fastapi.testclient import TestClient
+        from server.app.main import app
+
+        client = TestClient(app)
+        assert client.get("/api/jobs/graph").status_code == 404
