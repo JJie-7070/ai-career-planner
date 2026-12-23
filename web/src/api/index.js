@@ -104,6 +104,7 @@ export const getStudent = (id) => http.get(`/students/${id}`)
 export const listStudents = (keyword) =>
   http.get('/students', { params: keyword ? { keyword } : {} })
 export const deleteStudent = (id) => http.delete(`/students/${id}`)
+export const updateStudentRemark = (id, remark) => http.patch(`/students/${id}/remark`, { remark })
 
 // ---------- 岗位画像与图谱 ----------
 export const listPortraits = (params) => http.get('/jobs/portraits', { params })
@@ -129,6 +130,7 @@ export const createReport = (payload) => http.post('/reports', payload)
 export const listReports = (studentId) =>
   http.get('/reports', { params: studentId ? { student_id: studentId } : {} })
 export const getReport = (id) => http.get(`/reports/${id}`)
+export const deleteReport = (id) => http.delete(`/reports/${id}`)
 export const patchReport = (id, updates) => http.patch(`/reports/${id}`, updates)
 export const polishReport = (id, section) =>
   http.post(`/reports/${id}/polish`, { section })
@@ -190,8 +192,12 @@ export const getPlan = (planId) => http.get(`/plans/${planId}`)
 export const addPlanTask = (planId, payload) => http.post(`/plans/${planId}/tasks`, payload)
 export const patchPlanTask = (planId, taskId, status) =>
   http.patch(`/plans/${planId}/tasks/${taskId}`, { status })
+export const updatePlan = (planId, payload) => http.patch(`/plans/${planId}`, payload)
+export const updatePlanTask = (planId, taskId, payload) =>
+  http.patch(`/plans/${planId}/tasks/${taskId}`, payload)
 export const deletePlanTask = (planId, taskId) => http.delete(`/plans/${planId}/tasks/${taskId}`)
 export const deletePlan = (planId) => http.delete(`/plans/${planId}`)
+export const reactivatePlan = (planId) => http.post(`/plans/${planId}/reactivate`)
 // 任务完成事实同步学生画像（D5，确认式确定性增量更新）
 export const syncTaskProfile = (planId, taskId) => http.post(`/plans/${planId}/tasks/${taskId}/sync-profile`)
 export const reuploadResume = (studentId, file) => {
@@ -221,6 +227,12 @@ export const getResumeDocuments = (studentId) =>
   http.get('/resumes/documents', { params: { student_id: studentId } })
 export const getResumeDocument = (id, studentId) =>
   http.get(`/resumes/documents/${id}`, { params: { student_id: studentId } })
+export const applyResumeSuggestion = (docId, index, payload) =>
+  http.post(`/resumes/documents/${docId}/suggestions/${index}/apply`, payload)
+export const ignoreResumeSuggestion = (docId, index, studentId) =>
+  http.post(`/resumes/documents/${docId}/suggestions/${index}/ignore`, null, {
+    params: { student_id: studentId },
+  })
 export const downloadResumeDocument = (id, studentId) =>
   http.get(`/resumes/documents/${id}/download`, { params: { student_id: studentId }, responseType: 'blob' })
 

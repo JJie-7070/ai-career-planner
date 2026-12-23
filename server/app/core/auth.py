@@ -22,7 +22,7 @@ from server.app.core.config import get_env
 PBKDF2_ITERATIONS = 120_000
 TOKEN_TTL_SECONDS = 7 * 24 * 3600
 
-_ephemeral_secret: str | None = None
+_persistent_secret: str | None = None
 
 AUTH_DDL = """
 CREATE TABLE IF NOT EXISTS users (
@@ -35,13 +35,27 @@ CREATE TABLE IF NOT EXISTS users (
 
 
 def _secret() -> bytes:
-    global _ephemeral_secret
+    """签名密钥：优先 APP_SECRET；未配置时落盘到 data/.app_secret，重启后令牌仍有效。"""
+    global _persistent_secret
     secret = get_env("APP_SECRET")
     if secret:
         return ("auth:" + secret).encode("utf-8")
-    if _ephemeral_secret is None:
-        _ephemeral_secret = secrets.token_urlsafe(32)
-    return ("auth:" + _ephemeral_secret).encode("utf-8")
+    if _persistent_secret is None:
+        from server.app.core import db as db_module
+
+        path = db_module.DB_FILE.parent / ".app_secret"
+        try:
+            if path.exists():
+                saved = path.read_text(encoding="utf-8").strip()
+                if saved:
+                    _persistent_secret = saved
+            if not _persistent_secret:
+                _persistent_secret = secrets.token_urlsafe(32)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(_persistent_secret, encoding="utf-8")
+        except OSError:
+            _persistent_secret = secrets.token_urlsafe(32)
+    return ("auth:" + _persistent_secret).encode("utf-8")
 
 
 def hash_password(password: str) -> str:
@@ -139,10 +153,12 @@ def get_current_user(authorization: str | None = Header(default=None)) -> dict:
 
 
 def ensure_auth_tables(conn) -> None:
-    """确保 users 表存在、students 表具备 user_id 归属列（幂等，老库自动补列）。"""
+    """确保 users 表存在、students 表具备归属与备注列（幂等，老库自动补列）。"""
     conn.executescript(AUTH_DDL)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(students)")}
     if cols and "user_id" not in cols:
         conn.execute("ALTER TABLE students ADD COLUMN user_id INTEGER DEFAULT NULL")
+    if cols and "remark" not in cols:
+        conn.execute("ALTER TABLE students ADD COLUMN remark TEXT DEFAULT ''")
     if cols:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_students_user ON students(user_id)")

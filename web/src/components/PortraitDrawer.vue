@@ -13,11 +13,8 @@
 
         <div class="calib-row">
           <el-tag :type="detail.is_calibrated ? 'success' : 'info'">
-            {{ detail.is_calibrated ? (softFilled === 5 ? '已人工校准' : '技能与证书已人工校准 · 软能力待补') : '系统自动生成' }}
+            {{ detail.is_calibrated ? (softFilled === 5 ? '已人工核对' : '技能与证书已人工核对 · 软能力待补充') : '系统自动生成' }}
           </el-tag>
-          <span v-if="detail.is_calibrated" class="calib-note">
-            软能力维度有明确岗位依据 {{ softFilled }}/5；岗位描述未说明的维度未作加减分
-          </span>
         </div>
 
         <h4 class="sec-title">专业技能要求</h4>
@@ -95,7 +92,6 @@ watch(
 
 <style scoped>
 .calib-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
-.calib-note { font-size: 12px; color: var(--warm-text-muted); }
 .sec-title { margin: 16px 0 8px; color: var(--warm-text); font-weight: 600; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .mt { margin-top: 12px; }

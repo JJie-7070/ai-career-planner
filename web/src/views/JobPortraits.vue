@@ -41,7 +41,7 @@
           <div class="job-card-head">
             <span class="job-name">{{ it.职位名称 }}</span>
             <el-tag :type="it.is_calibrated ? 'success' : 'info'" size="small">
-              {{ it.is_calibrated ? '已人工校准' : '系统生成' }}
+              {{ it.is_calibrated ? '已人工核对' : '系统生成' }}
             </el-tag>
           </div>
           <div class="job-company">{{ it.公司全称 || '-' }}</div>
@@ -56,21 +56,20 @@
       </div>
 
       <!-- 表格视图 -->
-      <el-table v-else v-loading="loading" :data="items" stripe>
-        <el-table-column prop="职位名称" label="职位名称" min-width="180" show-overflow-tooltip :tooltip-options="{ teleported: true }" />
-        <el-table-column prop="公司全称" label="公司" min-width="160" show-overflow-tooltip :tooltip-options="{ teleported: true }" />
-        <el-table-column prop="薪资范围" label="薪资范围" width="140" />
-        <el-table-column prop="工作地址" label="工作地址" width="120" show-overflow-tooltip :tooltip-options="{ teleported: true }" />
-        <el-table-column prop="所属行业" label="所属行业" width="130" show-overflow-tooltip :tooltip-options="{ teleported: true }" />
-        <el-table-column prop="人员规模" label="人员规模" width="110" />
-        <el-table-column label="画像状态" width="110" align="center">
+      <el-table v-else v-loading="loading" :data="items" size="small" stripe>
+        <el-table-column prop="职位名称" label="职位名称" min-width="150" show-overflow-tooltip :tooltip-options="{ teleported: true }" />
+        <el-table-column prop="公司全称" label="公司" min-width="130" show-overflow-tooltip :tooltip-options="{ teleported: true }" />
+        <el-table-column prop="薪资范围" label="薪资范围" width="120" />
+        <el-table-column prop="工作地址" label="工作地址" width="100" show-overflow-tooltip :tooltip-options="{ teleported: true }" />
+        <el-table-column prop="所属行业" label="所属行业" width="110" show-overflow-tooltip :tooltip-options="{ teleported: true }" />
+        <el-table-column label="画像状态" width="100" align="center">
           <template #default="{ row }">
             <el-tag :type="row.is_calibrated ? 'success' : 'info'" size="small">
-              {{ row.is_calibrated ? '已人工校准' : '系统生成' }}
+              {{ row.is_calibrated ? '已人工核对' : '系统生成' }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right" align="center">
+        <el-table-column label="操作" width="90" align="center">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row.job_code)">查看画像</el-button>
           </template>

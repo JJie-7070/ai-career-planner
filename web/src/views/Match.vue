@@ -4,8 +4,23 @@
     <el-card class="page-card" shadow="never">
       <template #header><span class="card-title">人岗匹配</span></template>
       <el-form inline>
-        <el-form-item label="学生编号">
-          <el-input-number v-model="studentId" :min="1" controls-position="right" style="width: 140px" />
+        <el-form-item label="画像">
+          <el-select
+            v-if="students.length > 1"
+            v-model="studentId"
+            filterable
+            placeholder="切换画像"
+            style="width: 220px"
+            @change="onStudentChange"
+          >
+            <el-option
+              v-for="s in students"
+              :key="s.student_id"
+              :value="s.student_id"
+              :label="profileLabel(s)"
+            />
+          </el-select>
+          <span v-else class="profile-static">{{ profileLabel(students[0]) }}</span>
         </el-form-item>
         <el-form-item label="目标岗位">
           <el-select
@@ -19,7 +34,7 @@
             clearable
             :remote-method="searchJobs"
             :loading="jobSearching"
-            placeholder="输入关键词搜索岗位（可选 1-5 个，多岗位自动横向对比）"
+            placeholder="输入关键词搜索岗位（最多 5 个）"
           >
             <el-option
               v-for="it in jobOptions"
@@ -44,16 +59,16 @@
         </el-form-item>
       </el-form>
       <div class="compare-tip" v-if="jobCodes.length > 1">
-        已选 {{ jobCodes.length }} 个岗位：将共享同一套权重横向对比，单岗位请只选 1 个
+        已选 {{ jobCodes.length }} 个岗位，将用同一套看重程度对比
       </div>
 
-      <!-- 权重高级设置 -->
+      <!-- 看重程度高级设置 -->
       <el-collapse v-model="advancedOpen">
-        <el-collapse-item title="高级设置：四维权重（调整后自动重新匹配）" name="w">
+        <el-collapse-item title="高级设置：四方面看重程度（调整后自动重新匹配）" name="w">
           <div class="preset-row" v-if="Object.keys(presets).length">
             <span class="slider-label">快捷预设</span>
             <el-button
-              v-for="(w, name) in presets"
+              v-for="(_, name) in presets"
               :key="name"
               size="small"
               plain
@@ -64,9 +79,8 @@
           <div v-for="dim in weightDims" :key="dim" class="slider-row">
             <span class="slider-label">{{ dim }}</span>
             <el-slider v-model="weightsPct[dim]" style="flex: 1" show-input :min="0" :max="100" @change="onWeightChange" />
-            <span class="slider-value">有效权重 {{ normalized[dim] }}</span>
           </div>
-          <div class="weight-tip">当前比例合计 {{ sumPct }}%，提交时按比例换算为最终权重</div>
+          <div class="weight-tip">合计 {{ sumPct }}%，提交时按比例折算</div>
         </el-collapse-item>
       </el-collapse>
     </el-card>
@@ -75,7 +89,6 @@
     <el-card v-if="compareItems.length > 1 || comparing" class="page-card" shadow="never">
       <template #header>
         <span class="card-title">多岗位横向对比</span>
-        <span class="header-note">多岗位使用同一套权重横向对比</span>
         <el-progress
           v-if="comparing"
           :percentage="compareProgress"
@@ -101,7 +114,7 @@
               <el-tag :type="levelTag(row.匹配等级)" size="small">{{ row.匹配等级 }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="四维得分（基础/技能/素养/潜力）" min-width="220">
+          <el-table-column label="四方面得分（基础/技能/素养/潜力）" min-width="220">
             <template #default="{ row }">
               <span class="dim-inline">{{ row.dimText }}</span>
             </template>
@@ -123,16 +136,12 @@
         </el-table>
         <el-row :gutter="20" class="compare-radar-row">
           <el-col :xs="24" :md="12">
-            <h4 class="sec-title">四维雷达叠加</h4>
+            <h4 class="sec-title">四方面雷达对比</h4>
             <RadarChart :indicators="compareIndicators" :series="compareSeries" :height="300" />
           </el-col>
           <el-col :xs="24" :md="12">
-            <h4 class="sec-title">怎么读这份对比</h4>
-            <div class="compare-note">
-              <div>· 总分排序代表当前权重下的综合契合度；切换权重预设会改变排序依据</div>
-              <div>· 职业技能维差异主要来自 JD 技能命中集；职业素养/潜力维来自岗位画像档位</div>
-              <div>· 缺失技能清单是各岗位的补齐重点，可点击「生成报告」查看逐项证据链</div>
-              <div v-if="compareErrors.length" class="compare-error">· {{ compareErrors.length }} 个岗位匹配失败：{{ compareErrors.join('；') }}</div>
+            <div v-if="compareErrors.length" class="compare-note">
+              <div class="compare-error">· {{ compareErrors.length }} 个岗位匹配失败：{{ compareErrors.join('；') }}</div>
             </div>
           </el-col>
         </el-row>
@@ -165,7 +174,7 @@
               </div>
               <el-tag :type="levelTag(result.匹配等级)" size="large">{{ result.匹配等级 }}</el-tag>
               <el-tag :type="result.岗位画像已校准 ? 'success' : 'info'">
-                {{ result.岗位画像已校准 ? '岗位画像已人工校准' : '岗位画像为系统生成' }}
+                {{ result.岗位画像已校准 ? '岗位画像已人工核对' : '岗位画像为系统生成' }}
               </el-tag>
               <el-button :icon="'Share'" @click="goGraph">
                 在图谱中查看路径
@@ -183,16 +192,16 @@
         <!-- 四维雷达 + 得分明细 -->
         <el-row :gutter="20">
           <el-col :xs="24" :md="9">
-            <h4 class="sec-title">四维雷达</h4>
+            <h4 class="sec-title">四方面雷达</h4>
             <RadarChart :indicators="radarIndicators" :series="radarSeries" :height="260" />
           </el-col>
           <el-col :xs="24" :md="15">
-            <h4 class="sec-title">四维得分</h4>
+            <h4 class="sec-title">四方面得分</h4>
             <div class="dims-grid">
               <div v-for="d in result.dimensions" :key="d.维度" class="dim-cell">
                 <div class="dim-head">
                   <span>{{ d.维度 }}</span>
-                  <span class="dim-weight">权重 {{ (d.权重 * 100).toFixed(0) }}%</span>
+                  <span class="dim-weight">占比 {{ (d.权重 * 100).toFixed(0) }}%</span>
                 </div>
                 <el-progress
                   :percentage="Math.round(d.得分)"
@@ -221,7 +230,17 @@
         <div class="skill-group">
           <span class="skill-label">岗位要求</span>
           <div class="tags">
-            <el-tag v-for="s in result.技能匹配.required_skills" :key="s" effect="plain">{{ s }}</el-tag>
+            <template v-if="skillGroups.length">
+              <el-tag
+                v-for="(g, gi) in skillGroups"
+                :key="gi"
+                :type="groupSatisfied(g) ? 'success' : 'info'"
+                effect="plain"
+              >{{ groupLabel(g) }}</el-tag>
+            </template>
+            <template v-else>
+              <el-tag v-for="s in result.技能匹配.required_skills" :key="s" effect="plain">{{ s }}</el-tag>
+            </template>
           </div>
         </div>
         <div class="skill-group">
@@ -248,9 +267,9 @@
         </div>
       </el-card>
 
-      <!-- 逐项证据链 -->
+      <!-- 逐项得分依据 -->
       <el-card class="page-card" shadow="never">
-        <template #header><span class="card-title">四维证据链</span></template>
+        <template #header><span class="card-title">四方面得分依据</span></template>
         <el-collapse v-model="openChains">
           <el-collapse-item v-for="d in result.dimensions" :key="d.维度" :name="d.维度">
             <template #title>
@@ -271,7 +290,6 @@
       <el-card v-if="result.技能匹配.长尾归一记录?.length" class="page-card" shadow="never">
         <template #header>
           <span class="card-title">技能名称识别记录</span>
-          <span class="header-note">岗位描述中未直接匹配标准名称的技能（附原文依据）</span>
         </template>
         <el-table :data="result.技能匹配.长尾归一记录">
           <el-table-column prop="term" label="技能名称" width="180" show-overflow-tooltip />
@@ -310,14 +328,16 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { exportMatchHistory, getWeights, listPortraits, runMatch, compareMatch, pollTask, getPortrait, getStudent, getMatchHistoryById } from '../api'
+import { exportMatchHistory, getWeights, listPortraits, listStudents, runMatch, compareMatch, pollTask, getPortrait, getStudent, getMatchHistory, getMatchHistoryById } from '../api'
 import RadarChart from '../components/RadarChart.vue'
 import { flow, setFlow, clearFlow } from '../composables/useFlow'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
+import { profileLabel } from '../utils/profileLabel'
 
 const route = useRoute()
 const router = useRouter()
-const studentId = ref(1)
+const students = ref([])
+const studentId = ref(Number(currentStudentId.value) || null)
 const jobCodes = ref([])
 const jobOptions = ref([])
 const jobSearching = ref(false)
@@ -368,12 +388,6 @@ const weightDims = ['基础要求', '职业技能', '职业素养', '发展潜�
 const weightsPct = reactive({ 基础要求: 20, 职业技能: 40, 职业素养: 20, 发展潜力: 20 })
 
 const sumPct = computed(() => weightDims.reduce((s, d) => s + weightsPct[d], 0))
-const normalized = computed(() => {
-  const sum = sumPct.value || 1
-  return Object.fromEntries(
-    weightDims.map((d) => [d, ((weightsPct[d] / sum) * 100).toFixed(0) + '%'])
-  )
-})
 
 const openChains = ref(['职业技能'])
 const levelTag = (lv) =>
@@ -424,15 +438,26 @@ const radarIndicators = computed(() =>
 const radarSeries = computed(() => [
   { name: '学生得分', value: (result.value?.dimensions || []).map((d) => d.得分) },
 ])
-const matchedCount = computed(() => result.value?.技能匹配?.matched_skills?.length || 0)
-const requiredCount = computed(
-  () => result.value?.技能匹配?.required_skills?.length || 0
+const skillGroups = computed(() => result.value?.技能匹配?.requirement_groups || [])
+const matchedSkillSet = computed(() => new Set(result.value?.技能匹配?.matched_skills || []))
+const groupSatisfied = (g) => (g?.技能 || []).some((s) => matchedSkillSet.value.has(s))
+const groupLabel = (g) =>
+  g?.类型 === '任一' ? `任一：${(g.技能 || []).join(' / ')}` : (g?.技能?.[0] || '')
+const groupStats = computed(() => {
+  const groups = skillGroups.value
+  return { hit: groups.filter(groupSatisfied).length, total: groups.length }
+})
+const matchedCount = computed(() =>
+  skillGroups.value.length ? groupStats.value.hit : result.value?.技能匹配?.matched_skills?.length || 0
+)
+const requiredCount = computed(() =>
+  skillGroups.value.length ? groupStats.value.total : result.value?.技能匹配?.required_skills?.length || 0
 )
 const hitRate = computed(() =>
   requiredCount.value ? Math.round((matchedCount.value / requiredCount.value) * 100) : 0
 )
 const hitFormat = () =>
-  requiredCount.value ? `命中 ${matchedCount.value} / ${requiredCount.value}` : '岗位描述未识别到可评分技能'
+  requiredCount.value ? `命中 ${matchedCount.value} / ${requiredCount.value} 项要求` : '岗位描述未识别到可评分技能'
 
 // 技能名称识别原文依据：展示为"【参考岗位】片段原文（截断）"，最多 2 条避免刷屏
 const formatEvidence = (evidence) => {
@@ -455,7 +480,7 @@ const searchJobs = async (query) => {
 
 const doMatch = async () => {
   if (!studentId.value || !jobCodes.value.length) {
-    ElMessage.warning('请填写学生编号并选择目标岗位（可多选对比）')
+    ElMessage.warning('请先生成画像并选择目标岗位（可多选对比）')
     return
   }
   const sum = sumPct.value || 1
@@ -579,7 +604,27 @@ const goResumeOptimize = () => {
   })
 }
 
+const onStudentChange = () => {
+  if (!studentId.value) return
+  result.value = null
+  setCurrentStudent(studentId.value)
+  setFlow({
+    student_id: studentId.value,
+    student_name: students.value.find((s) => Number(s.student_id) === Number(studentId.value))?.name || '',
+    job_code: '',
+    job_name: '',
+    match_done: false,
+    report_done: false,
+  })
+}
+
 onMounted(async () => {
+  try {
+    const data = await listStudents()
+    students.value = data.items || []
+  } catch {
+    students.value = []
+  }
   // Agent 证据链深链：match_id → 反查该条匹配，直接渲染落库结果（不重跑匹配）
   let matchPrefill = null
   let matchRecord = null
@@ -617,6 +662,21 @@ onMounted(async () => {
       clearFlow()
       showPrereqDialog('原学生画像已失效，请重新生成画像后再匹配', '/student', '前往学生画像')
     }
+  }
+  if (!matchRecord && studentId.value) {
+    // 已有匹配记录时回填流程状态，避免直接进入页面时步骤条显示未完成
+    try {
+      const hist = await getMatchHistory(studentId.value, { limit: 1 })
+      const latest = hist?.items?.[0]
+      if (latest) {
+        setFlow({
+          student_id: studentId.value,
+          job_code: flow.job_code || latest.job_code,
+          job_name: flow.job_name || latest.职位名称 || '',
+          match_done: true,
+        })
+      }
+    } catch { /* 历史读取失败不影响本页使用 */ }
   }
   if (matchRecord?.result) {
     result.value = matchRecord.result
@@ -662,6 +722,7 @@ onMounted(async () => {
 
 <style scoped>
 .card-title { font-weight: 600; }
+.profile-static { color: var(--warm-text); font-size: 14px; }
 .header-note { margin-left: 12px; font-size: 13px; color: var(--warm-text-muted); }
 .job-select { width: 320px; min-width: 240px; max-width: 100%; }
 @media (max-width: 768px) {
@@ -678,7 +739,7 @@ onMounted(async () => {
 .compare-total { font-size: 16px; font-weight: 700; }
 .dim-inline { color: var(--warm-text-secondary); font-size: 13px; }
 .compare-radar-row { margin-top: 16px; }
-.compare-note { color: var(--warm-text-secondary); line-height: 2; font-size: 13px; }
+.compare-note { color: var(--warm-text-secondary); line-height: 1.8; font-size: 13px; }
 .compare-error { color: #f56c6c; }
 /* 简历优化建议抽屉 */
 .stats-line { font-size: 13px; color: var(--warm-text-muted); }

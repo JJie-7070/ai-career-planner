@@ -3,21 +3,31 @@
     <!-- 对话 header：学生切换器 + 微型指标 + 速览抽屉开关 -->
     <header class="wb-head">
       <div class="wb-head-left">
-        <el-select
-          v-model="studentId"
-          class="student-pick"
-          filterable
-          placeholder="选择学生"
-          :loading="loading"
-          @change="loadStudent"
-        >
-          <el-option
-            v-for="s in students"
-            :key="s.student_id"
-            :value="s.student_id"
-            :label="`${s.name || '学生 ' + s.student_id}（${s.专业 || '专业未填'}）`"
-          />
-        </el-select>
+        <template v-if="students.length > 1">
+          <el-select
+            v-model="studentId"
+            class="student-pick"
+            filterable
+            placeholder="切换画像"
+            :loading="loading"
+            @change="loadStudent"
+          >
+            <el-option
+              v-for="s in students"
+              :key="s.student_id"
+              :value="s.student_id"
+              :label="profileLabel(s)"
+            />
+          </el-select>
+        </template>
+        <template v-else-if="student">
+          <span class="wb-name">{{ student.name || '我的画像' }}</span>
+          <span v-if="student.remark" class="wb-remark">{{ student.remark }}</span>
+        </template>
+        <template v-else-if="booted && !loading">
+          <span class="wb-name">暂无画像</span>
+          <el-button size="small" type="primary" plain @click="$router.push('/student')">去生成画像</el-button>
+        </template>
         <template v-if="student">
           <el-tag size="small" effect="plain">{{ student.profile.学历 || '学历未填' }}</el-tag>
           <span class="wb-metric">完整度 <b>{{ Math.round(student.completeness || 0) }}%</b></span>
@@ -32,12 +42,10 @@
     <!-- 对话主体（贴边占满：loadStudent 置空 student 不得卸载 AgentPanel，以 studentId 为挂载条件） -->
     <div ref="bodyEl" class="wb-body">
       <div class="wb-chat">
-        <AgentPanel v-if="studentId" :student-id="studentId" @refresh="loadStudent" @pick-job="goMatchJob" />
-        <div v-else class="wb-empty">
-          <el-empty v-if="!loading" description="暂无学生档案，请先生成学生画像">
-            <el-button type="primary" @click="$router.push('/student')">前往学生画像</el-button>
-          </el-empty>
+        <div v-if="!booted" class="wb-boot">
+          <el-skeleton :rows="4" animated />
         </div>
+        <AgentPanel v-else :student-id="studentId" @refresh="loadStudent" @pick-job="goMatchJob" />
       </div>
 
       <!-- 速览面板：拉出后与对话分栏共享空间，分隔条可拖拽调宽 -->
@@ -107,7 +115,6 @@
             <el-progress class="dir-bar" :percentage="Math.round(d.score)" :stroke-width="10" :color="progressColorFn" :show-text="false" />
             <span class="dir-score">{{ d.score }}</span>
           </div>
-          <div class="tip">点击方向可直接发起匹配</div>
         </template>
         <el-empty
           v-else
@@ -124,7 +131,7 @@
             <span class="row-main">
               {{ formatPlanTitle(p.title) }}
               <el-tag v-if="p.待同步技能 > 0" size="small" type="warning" effect="plain">
-                {{ p.待同步技能 }} 项技能待同步画像
+                {{ p.待同步技能 }} 项技能待记入画像
               </el-tag>
             </span>
             <el-progress
@@ -135,12 +142,11 @@
             />
             <span class="plan-text">{{ p.进度.完成 }}/{{ p.进度.总数 }}</span>
           </div>
-          <div class="sub-note">完成计划后同步画像，再到人岗匹配复测即可查看上述指标</div>
         </template>
         <el-empty v-else description="还没有成长计划：完成报告或匹配后即可生成" :image-size="48" />
         <el-button class="drawer-foot-link" link type="primary" @click="$router.push('/plan')">去成长计划</el-button>
       </div>
-      <el-empty v-else description="选择学生后查看速览" />
+      <el-empty v-else description="生成画像后查看速览" />
           </div>
         </aside>
       </template>
@@ -152,7 +158,7 @@
 // 学生工作台（第二批改造）：对话贴边占满内容区，行动轨 + 四卡收进右侧速览面板。
 // 面板与对话分栏共享空间，分隔条可拖拽调宽（宽度记忆到 localStorage）。
 // 行动轨完成态由数据库事实驱动（跨标签一致），flow 仅补充"进行中岗位"副标题。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   getMatrix,
@@ -167,9 +173,11 @@ import {
 import AgentPanel from '../components/agent/AgentPanel.vue'
 import { flow, setFlow } from '../composables/useFlow'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
+import { setGuideSuppressed } from '../composables/useGuideAssistant'
 
 const router = useRouter()
-const loading = ref(false)
+const loading = ref(true)
+const booted = ref(false)
 const panelOpen = ref(false)
 const PANEL_WIDTH_KEY = 'wb_panel_width'
 const panelWidth = ref(Number(localStorage.getItem(PANEL_WIDTH_KEY)) || 440)
@@ -206,6 +214,8 @@ const plans = ref([])
 const matrix = ref(null)
 const prepDone = ref(false)
 
+const profileLabel = (s) =>
+  `${s.name || '学生 ' + s.student_id}（${s.remark || s.专业 || '专业未填'}）`
 const progressColorFn = (v) => (v >= 80 ? '#67c23a' : v >= 60 ? '#e6a23c' : '#f56c6c')
 const levelTag = (lv) =>
   (/较高|优秀|A/.test(lv || '') ? 'success' : /中等|良好|B/.test(lv || '') ? 'warning' : 'info')
@@ -244,12 +254,12 @@ const rail = computed(() => [
     key: 'match', name: '人岗匹配', done: matchHistory.value.length > 0, action: '发起匹配',
     desc: matchHistory.value.length
       ? (recentMatches.value[0]?.职位名称 ? `当前目标：${recentMatches.value[0].职位名称}` : `已匹配 ${matchHistory.value.length} 次`)
-      : '选目标岗位看四维差距',
+      : '选目标岗位看差距',
     go: '/match',
   },
   {
     key: 'report', name: '生涯报告', done: reports.value.length > 0, action: '生成报告',
-    desc: reports.value.length ? `共 ${reports.value.length} 份报告` : '报告是行动中枢',
+    desc: reports.value.length ? `共 ${reports.value.length} 份报告` : '查看或生成报告',
     go: '/reports',
   },
   {
@@ -287,6 +297,9 @@ const goMatchJob = (item) => {
 
 // 学生切换同步全局状态（侧边栏历史区读取）
 watch(studentId, (v) => setCurrentStudent(v))
+// 速览面板展开时隐藏全局引导浮球，避免压住面板内容
+watch(panelOpen, (open) => setGuideSuppressed(open))
+onBeforeUnmount(() => setGuideSuppressed(false))
 
 const loadStudent = async () => {
   student.value = null
@@ -346,6 +359,7 @@ onMounted(async () => {
     }
     await loadStudent()
   } finally {
+    booted.value = true
     loading.value = false
   }
 })
@@ -367,12 +381,14 @@ onMounted(async () => {
 .wb-head-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .student-pick { width: 240px; flex-shrink: 0; }
 .wb-name { font-size: 15px; font-weight: 700; color: var(--warm-text); }
+.wb-remark { font-size: 12px; color: var(--warm-text-muted); }
 .wb-metric { font-size: 13px; color: var(--warm-text-muted); }
 .wb-metric b { color: var(--warm-text); font-size: 14px; }
 
 .wb-body { flex: 1; min-height: 0; display: flex; padding: 0 0 12px 16px; }
 .wb-chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .wb-chat > * { flex: 1; min-width: 0; }
+.wb-boot { padding: 24px 32px; }
 .wb-empty { display: flex; align-items: center; justify-content: center; }
 
 /* 速览面板：与对话分栏，分隔条可拖拽（可见握把提示可拖） */

@@ -9,6 +9,7 @@ data/*.db
 data/*.db-journal
 data/*.db-wal
 data/*.db-shm
+data/.app_secret
 
 # 微调本地模型权重与 LoRA 产物（体积大，不入库；根目录锚定，避免误伤 server/app/models/ 源码）
 /models/

@@ -4,10 +4,10 @@
 口径：
 - 档案不存在：404；
 - 已绑定 users 的档案：仅本人（令牌 uid 匹配）可访问，匿名或其他用户 403；
-- 未绑定历史档案：保持开放演示语义，匿名与任意登录用户均可访问。
+- 未绑定历史档案：仅匿名访问（登录用户不可见，避免历史匿名档案串入个人账号）。
 
 可见范围查询与 assert_owner 使用同一口径：
-- 登录用户：user_id IS NULL OR user_id = uid
+- 登录用户：user_id = uid
 - 匿名：user_id IS NULL
 """
 
@@ -17,12 +17,14 @@ from server.app.core.db import get_conn
 
 
 def assert_owner(owner: int | None, user: dict | None) -> None:
-    """按已知 owner（students.user_id）校验访问权限；owner 为空视为历史开放档案。"""
-    if owner is None:
-        return
+    """按已知 owner（students.user_id）校验访问权限；未绑定档案仅匿名可访问。"""
     if not isinstance(user, dict):
         user = None
-    uid = int(user.get("uid", 0)) if user else None
+    uid = int(user.get("uid", 0)) if user and user.get("uid") else None
+    if owner is None:
+        if uid is not None:
+            raise HTTPException(status_code=403, detail="该学生档案不属于当前登录用户，禁止访问")
+        return
     if uid is None or uid != int(owner):
         raise HTTPException(status_code=403, detail="该学生档案不属于当前登录用户，禁止访问")
 
@@ -59,7 +61,7 @@ def accessible_student_ids(user: dict | None) -> list[int]:
     try:
         if isinstance(user, dict) and user.get("uid"):
             rows = conn.execute(
-                "SELECT id FROM students WHERE user_id IS NULL OR user_id = ?",
+                "SELECT id FROM students WHERE user_id = ?",
                 (int(user["uid"]),),
             ).fetchall()
         else:

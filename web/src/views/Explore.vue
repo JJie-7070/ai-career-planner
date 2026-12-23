@@ -4,7 +4,6 @@
       <template #header>
         <div class="card-head">
           <span class="card-title">探方向</span>
-          <span class="header-note">方向推荐 · 市场需求 · 岗位画像 · 职业图谱</span>
         </div>
       </template>
 
@@ -41,13 +40,11 @@
                 type="warning"
                 :closable="false"
                 class="stale-alert"
-                title="画像在方向推荐生成后有更新，推荐结果可能已过期，建议点击「更新方向推荐」重新计算"
+                title="画像有更新，建议重新计算方向推荐"
               />
               <div v-if="matrix?.built_at" class="meta-line">
                 推荐生成于 {{ (matrix.built_at || '').slice(0, 16) }}
-                <span v-if="matrix?.口径说明">｜{{ matrix.口径说明 }}</span>
               </div>
-              <div v-if="matrix?.数据覆盖说明" class="coverage-note">{{ matrix.数据覆盖说明 }}</div>
 
               <el-empty
                 v-if="!matrix?.batch_id && !matrixRefreshing"
@@ -123,11 +120,10 @@
                     {{ showAllDirections ? '收起全部' : `展开全部 ${directions.length} 个方向` }}
                   </el-button>
                 </div>
-                <div class="tip">推荐指数为已校准代表岗的方向级估算，与单岗匹配总分口径不同；点击「去匹配」查看四维证据与最终得分；「加入计划」会把勾选的缺失技能写入成长计划。</div>
               </template>
               <el-empty
                 v-else-if="matrix?.batch_id && !matrixRefreshing"
-                description="当前学生尚未纳入方向推荐，请点击「更新方向推荐」"
+                description="当前画像尚未纳入方向推荐，请点击「更新方向推荐」"
               />
             </div>
           </template>
@@ -139,7 +135,6 @@
             <template v-if="demand?.built_at">
               <div class="stats-line">
                 覆盖 {{ demand.岗位总数 }} 个岗位 ｜ 数据更新于 {{ (demand.built_at || '').slice(0, 16) }}
-                <span v-if="studentId && studentDetail">｜ 已按「我的技能」做高亮对比</span>
               </div>
               <el-row :gutter="20">
                 <el-col :xs="24" :md="12">
@@ -159,13 +154,12 @@
                       </template>
                     </el-table-column>
                   </el-table>
-                  <div v-if="!studentId" class="tip">选择学生后可对比个人技能掌握情况</div>
+                  <div v-if="!studentId" class="tip">生成画像后可对比个人技能掌握情况</div>
                 </el-col>
               </el-row>
 
               <h4 class="sec-title">
                 行业岗位数 Top 15（含薪资上限均值）
-                <span class="ind-note">{{ showAllIndustries ? '全行业样本' : '已过滤为计算机相关行业，可切换全行业' }}</span>
                 <el-button link type="primary" size="small" class="ind-toggle" @click="showAllIndustries = !showAllIndustries">
                   {{ showAllIndustries ? '只看计算机相关行业' : '查看全行业' }}
                 </el-button>
@@ -199,14 +193,13 @@
     <!-- 缺失技能加入成长计划对话框 -->
     <el-dialog v-model="planDialog.visible" title="加入成长计划" width="520px">
       <div class="dlg-job">{{ planDialog.row?.职位名称 }}</div>
-      <div class="dlg-label">将以下缺失技能加入计划任务（可取消勾选）</div>
+      <div class="dlg-label">选择要加入的技能</div>
       <el-checkbox-group v-model="planDialog.selected" class="dlg-skills">
         <el-checkbox v-for="s in planDialog.row?.缺失技能 || []" :key="s" :value="s" :label="s" />
       </el-checkbox-group>
       <div class="dlg-label">每周可投入</div>
       <el-input-number v-model="planDialog.weeklyHours" :min="1" :max="40" style="width: 130px" />
       <span class="unit">小时</span>
-      <div class="tip">将生成一份新的成长计划，任务的验收标准与预计投入由 AI 细化（约 10-20 秒）。</div>
       <template #footer>
         <el-button @click="planDialog.visible = false">取消</el-button>
         <el-button
@@ -243,6 +236,7 @@ import JobPortraits from './JobPortraits.vue'
 import JobGraph from './JobGraph.vue'
 import PortraitDrawer from '../components/PortraitDrawer.vue'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
+import { buildSkillMatcher } from '../utils/skillMatch'
 
 const route = useRoute()
 const router = useRouter()
@@ -314,29 +308,12 @@ const visibleDirections = computed(() =>
   showAllDirections.value ? directions.value : directions.value.slice(0, 8)
 )
 
-const mySkillNames = computed(() => {
-  const skills = studentDetail.value?.profile?.专业技能 || []
-  return skills.map((s) => String(s).split(/[：:]/)[0].trim().toLowerCase()).filter(Boolean)
-})
-const myProfileText = computed(() => {
-  const p = studentDetail.value?.profile || {}
-  return [
-    ...(p.专业技能 || []),
-    ...(p.项目经历 || []),
-    ...(p.实习经历 || []),
-    ...(p.证书清单 || []),
-  ].join(' ').toLowerCase()
-})
-const ownsSkill = (skill) => {
-  const s = String(skill || '').toLowerCase()
-  if (!s) return false
-  return mySkillNames.value.some((n) => n === s || n.includes(s) || s.includes(n)) || myProfileText.value.includes(s)
-}
+const skillMatcher = computed(() => buildSkillMatcher(studentDetail.value?.profile || {}))
 const skillCompareRows = computed(() =>
   (demand.value?.skills || []).slice(0, 20).map((it) => ({
     技能: it.技能,
     频次: it.频次,
-    掌握: !!studentId.value && ownsSkill(it.技能),
+    掌握: !!studentId.value && skillMatcher.value(it.技能),
   }))
 )
 
@@ -381,7 +358,6 @@ const refreshMatrix = async (silent = false) => {
 
 const loadDirections = async () => {
   if (!studentId.value) return
-  await loadStudent()
   try {
     matrix.value = await getMatrix(50)
   } catch {
@@ -465,8 +441,9 @@ watch(() => route.query.tab, (tab) => {
   if (VALID_TABS.includes(String(tab)) && tab !== activeTab.value) activeTab.value = String(tab)
 })
 
-watch(currentStudentId, () => {
+watch(currentStudentId, async () => {
   showAllDirections.value = false
+  await loadStudent()
   if (activeTab.value === 'directions') loadDirections()
 })
 
@@ -475,6 +452,7 @@ onMounted(async () => {
   if (route.query.student_id && Number(route.query.student_id) !== Number(currentStudentId.value)) {
     setCurrentStudent(Number(route.query.student_id))
   }
+  await loadStudent()
   if (activeTab.value === 'directions') await loadDirections()
   if (activeTab.value === 'demand') await loadDemand()
   window.addEventListener('resize', onResize)
@@ -494,23 +472,23 @@ onBeforeUnmount(() => {
 .dir-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .dir-student { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--warm-text); }
 .metric { font-size: 13px; color: var(--warm-text-muted); }
-.meta-line { font-size: 12px; color: var(--warm-text-muted); margin-bottom: 10px; }
+.meta-line { font-size: 12px; color: var(--warm-text-muted); margin-bottom: 6px; }
 .stale-alert { margin-bottom: 10px; }
-.coverage-note { margin: -2px 0 10px; color: var(--warm-text-muted); font-size: 12px; line-height: 1.6; }
+.coverage-note { margin: 0 0 8px; color: var(--warm-text-muted); font-size: 12px; line-height: 1.6; }
 .job-name { color: var(--warm-text); font-weight: 500; }
 .job-ind { font-size: 12px; color: var(--warm-text-muted); margin-top: 2px; }
 .score-cell { display: flex; align-items: center; gap: 8px; }
 .score-bar { flex: 1; min-width: 0; }
 .score-num { width: 40px; text-align: right; font-weight: 600; font-size: 13px; }
 .miss-tag { margin: 0 4px 4px 0; }
-.all-hit { font-size: 12.5px; color: var(--warm-text-muted); }
+.all-hit { font-size: 13px; color: var(--warm-text-muted); }
 .expand-row { text-align: center; margin-top: 6px; }
 .stats-line { font-size: 13px; color: var(--warm-text-muted); margin-bottom: 10px; }
 .sec-title { margin: 12px 0 8px; color: var(--warm-text); font-weight: 600; }
 .chart-box { width: 100%; height: 420px; }
 .ind-note { font-weight: normal; font-size: 12px; color: var(--warm-text-muted); margin-left: 8px; }
 .ind-toggle { margin-left: 8px; }
-.tip { margin-top: 8px; font-size: 12.5px; color: var(--warm-text-muted); line-height: 1.7; }
+.tip { margin-top: 8px; font-size: 13px; color: var(--warm-text-muted); line-height: 1.7; }
 .empty-wrap { padding: 16px 0; }
 .dlg-job { font-weight: 600; color: var(--warm-text); margin-bottom: 10px; }
 .dlg-label { font-size: 13px; color: var(--warm-text-secondary); margin: 10px 0 6px; }

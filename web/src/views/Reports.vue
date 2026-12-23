@@ -5,7 +5,7 @@
       <el-card class="page-card" shadow="never">
         <template #header>
           <div class="card-head">
-            <span>生成生涯报告</span>
+            <span class="card-title">生成生涯报告</span>
           </div>
         </template>
         <!-- 前置提醒：非阻塞内联提示（原先为模态弹窗，会遮挡报告列表/详情操作） -->
@@ -21,8 +21,23 @@
           </el-button>
         </el-alert>
         <el-form inline>
-          <el-form-item label="学生编号">
-            <el-input-number v-model="studentId" :min="1" controls-position="right" style="width: 140px" />
+          <el-form-item label="画像">
+            <el-select
+              v-if="students.length > 1"
+              v-model="studentId"
+              filterable
+              placeholder="切换画像"
+              style="width: 220px"
+              @change="onStudentChange"
+            >
+              <el-option
+                v-for="s in students"
+                :key="s.student_id"
+                :value="s.student_id"
+                :label="profileLabel(s)"
+              />
+            </el-select>
+            <span v-else class="profile-static">{{ profileLabel(students[0]) }}</span>
           </el-form-item>
           <el-form-item label="目标岗位">
             <el-select
@@ -45,7 +60,7 @@
           </el-form-item>
           <el-form-item>
             <el-button type="primary" :loading="generating" @click="generate">
-              生成报告（约 1-2 分钟）
+              生成报告
             </el-button>
           </el-form-item>
         </el-form>
@@ -62,10 +77,6 @@
         <template #header>
           <div class="card-head">
             <span class="card-title">报告列表</span>
-            <el-radio-group v-model="reportScope" size="small" @change="fetchList">
-              <el-radio-button value="mine">当前学生</el-radio-button>
-              <el-radio-button value="all">全部学生</el-radio-button>
-            </el-radio-group>
           </div>
         </template>
         <el-table v-loading="loadingList" :data="items" stripe>
@@ -87,10 +98,11 @@
           <el-table-column label="生成时间" width="150" align="center">
             <template #default="{ row }">{{ (row.created_at || '').slice(0, 16) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="140" fixed="right" align="center">
+          <el-table-column label="操作" width="190" align="center">
             <template #default="{ row }">
               <el-button link type="primary" @click="openDetail(row.id)">查看</el-button>
               <el-button link type="primary" @click="exportReport(row.id)">导出 Word</el-button>
+              <el-button link type="danger" @click="removeReport(row.id)">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -99,19 +111,8 @@
 
     <!-- ======== 详情模式 ======== -->
     <template v-else>
-      <!-- 章节锚点导航（M5）：长报告快速定位 -->
-      <div class="report-toc">
-        <div class="toc-title">章节导航</div>
-        <div
-          v-for="s in tocSections"
-          :key="s"
-          class="toc-item"
-          :class="{ active: activeSection === s }"
-          @click="scrollToSection(s)"
-        >
-          {{ s }}
-        </div>
-      </div>
+      <div class="report-layout">
+      <div class="report-main">
       <el-card class="page-card" shadow="never" v-loading="loadingDetail">
         <template #header>
           <div class="card-head">
@@ -123,6 +124,7 @@
               <el-button plain :icon="'Document'" @click="openVersions">历史版本</el-button>
               <el-button :icon="'Edit'" plain @click="goResumeOptimize">简历优化</el-button>
               <el-button :icon="'ChatDotRound'" @click="goInterview">开始模拟面试</el-button>
+              <el-button type="danger" plain :icon="'Delete'" @click="removeReport(detail.id)">删除</el-button>
             </div>
             <div>
               <el-tag :type="detail?.completeness?.complete ? 'success' : 'warning'">
@@ -155,7 +157,7 @@
         <el-card id="sec-学生概况" shadow="never" class="section-card">
           <template #header>
             <div class="sec-head">
-              <span>学生概况</span>
+              <span class="section-title">学生概况</span>
               <span class="sec-actions">
                 <el-button size="small" :icon="'Edit'" plain @click="openEditOverview">编辑</el-button>
                 <el-button
@@ -175,7 +177,7 @@
         <el-card id="sec-匹配分析" shadow="never" class="section-card">
           <template #header>
             <div class="sec-head">
-              <span>匹配分析</span>
+              <span class="section-title">匹配分析</span>
               <span class="sec-actions">
                 <el-button size="small" :icon="'Edit'" plain @click="openEditNotes">编辑维度解读</el-button>
                 <el-button
@@ -196,10 +198,10 @@
             </div>
             <el-tag :type="levelTag(matchAnalysis.匹配等级)" size="large">{{ matchAnalysis.匹配等级 }}</el-tag>
             <el-tag :type="matchAnalysis.岗位画像已校准 ? 'success' : 'info'">
-              {{ matchAnalysis.岗位画像已校准 ? '岗位画像已人工校准' : '岗位画像为系统生成' }}
+              {{ matchAnalysis.岗位画像已校准 ? '岗位画像已人工核对' : '岗位画像为系统生成' }}
             </el-tag>
             <span class="weight-line">
-              评分权重：
+              各方面占比：
               <el-tag v-for="(w, k) in matchAnalysis.权重" :key="k" size="small" effect="plain" class="w-tag">
                 {{ k }} {{ (w * 100).toFixed(0) }}%
               </el-tag>
@@ -207,10 +209,10 @@
           </div>
 
           <el-row :gutter="20">
-            <el-col :xs="24" :md="8">
-              <RadarChart :indicators="radarIndicators" :series="radarSeries" :height="240" />
+            <el-col :xs="24" :md="9">
+              <RadarChart :indicators="radarIndicators" :series="radarSeries" :height="240" radius="58%" />
             </el-col>
-            <el-col :xs="24" :md="16">
+            <el-col :xs="24" :md="15">
               <div class="dims-grid">
                 <div v-for="(score, dim) in matchAnalysis.维度得分" :key="dim" class="dim-cell">
                   <div class="dim-head"><span>{{ dim }}</span><span class="dim-score">{{ score }} 分</span></div>
@@ -260,7 +262,7 @@
 
         <!-- 职业目标与路径 -->
         <el-card id="sec-职业目标与路径" shadow="never" class="section-card">
-          <template #header><span>职业目标与路径</span></template>
+          <template #header><span class="section-title">职业目标与路径</span></template>
           <div class="goal-line">
             目标岗位：<b>{{ careerGoal.目标岗位 }}</b>
           </div>
@@ -293,7 +295,7 @@
         <el-card id="sec-行动计划" shadow="never" class="section-card">
           <template #header>
             <div class="sec-head">
-              <span>行动计划</span>
+              <span class="section-title">行动计划</span>
               <span class="sec-actions">
                 <el-button size="small" type="primary" plain @click="goPlan">生成成长计划</el-button>
                 <el-button size="small" :icon="'Edit'" plain @click="openEditPlan">编辑</el-button>
@@ -307,44 +309,42 @@
               </span>
             </div>
           </template>
-          <div v-for="stage in plan" :key="stage.阶段" class="plan-stage">
+          <div v-for="(stage, si) in plan" :key="si" class="plan-stage">
             <div class="stage-head">
               <el-tag type="warning" size="large">{{ stage.阶段 }}</el-tag>
               <span class="stage-cycle">{{ stage.周期 }}</span>
             </div>
             <div v-for="(act, i) in stage.行动项" :key="i" class="plan-item">
-              <span class="plan-action">{{ i + 1 }}. {{ act.事项 }}</span>
-              <span v-if="act.依据" class="plan-basis">依据：{{ act.依据 }}</span>
+              <div class="plan-item-head" :class="{ open: isPlanBasisOpen(si, i) }">
+                <span class="plan-action">{{ i + 1 }}. {{ act.事项 }}</span>
+                <button
+                  v-if="act.依据"
+                  type="button"
+                  class="plan-basis-toggle"
+                  title="查看依据"
+                  aria-label="查看依据"
+                  :aria-expanded="isPlanBasisOpen(si, i)"
+                  @click="togglePlanBasis(si, i)"
+                >
+                  <span class="basis-arrow">▾</span>
+                </button>
+              </div>
+              <div v-if="act.依据" v-show="isPlanBasisOpen(si, i)" class="plan-basis-panel">
+                依据：{{ act.依据 }}
+              </div>
             </div>
           </div>
         </el-card>
 
         <!-- 评估与调整 -->
         <el-card id="sec-评估与调整" shadow="never" class="section-card">
-          <template #header><span>评估与调整</span></template>
+          <template #header><span class="section-title">评估与调整</span></template>
           <div class="goal-line">评估周期：<b>{{ evaluation.评估周期 || '-' }}</b></div>
           <div class="tags">
             <el-tag v-for="(m, i) in evaluation.指标" :key="i" effect="plain">{{ m }}</el-tag>
           </div>
         </el-card>
 
-        <!-- 成长资源包（一期A） -->
-        <el-card v-if="resourcePack.推荐?.length" id="sec-成长资源包" shadow="never" class="section-card">
-          <template #header><span>成长资源包</span></template>
-          <el-collapse>
-            <el-collapse-item v-for="item in resourcePack.推荐" :key="item.文档" :name="item.文档">
-              <template #title>
-                <span class="pack-title">{{ item.文档名 }}</span>
-                <el-tag size="small" effect="plain" class="pack-dir">{{ item.方向 }}</el-tag>
-              </template>
-              <div class="pack-reason">{{ item.推荐理由 }}</div>
-              <div class="tags" v-if="item.锚定短板?.length">
-                <el-tag v-for="(g, i) in item.锚定短板" :key="i" size="small" type="warning" effect="plain">{{ g }}</el-tag>
-              </div>
-              <div class="pack-snippet" v-if="item.摘录">{{ item.摘录 }}</div>
-            </el-collapse-item>
-          </el-collapse>
-        </el-card>
       </el-card>
 
       <!-- 学生概况编辑 -->
@@ -395,7 +395,6 @@
 
       <!-- 历史版本与对比（P2-3） -->
       <el-dialog v-model="versionsVisible" title="历史版本" width="760px">
-        <div class="ver-tip">每次编辑或润色前会自动保存旧内容快照；选择版本可对比它与当前报告的差异。</div>
         <el-empty v-if="!versions.length" description="暂无历史版本（编辑或润色后自动生成）" :image-size="48" />
         <div v-for="v in versions" :key="v.id" class="ver-row">
           <div class="ver-main">
@@ -424,7 +423,32 @@
           </div>
         </div>
       </el-dialog>
+      </div>
 
+      <!-- 章节锚点导航（M5）：独立侧栏，可收起，不遮挡正文与操作按钮 -->
+      <aside class="report-toc" :class="{ collapsed: tocCollapsed }">
+        <div class="toc-head">
+          <span v-if="!tocCollapsed" class="toc-title">章节导航</span>
+          <button
+            type="button"
+            class="toc-toggle"
+            :title="tocCollapsed ? '展开章节导航' : '收起章节导航'"
+            @click="tocCollapsed = !tocCollapsed"
+          >{{ tocCollapsed ? '章节' : '收起' }}</button>
+        </div>
+        <template v-if="!tocCollapsed">
+          <div
+            v-for="s in tocSections"
+            :key="s"
+            class="toc-item"
+            :class="{ active: activeSection === s }"
+            @click="scrollToSection(s)"
+          >
+            {{ s }}
+          </div>
+        </template>
+      </aside>
+      </div>
     </template>
   </div>
 </template>
@@ -436,11 +460,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   compareReportVersion,
   createReport,
+  deleteReport,
   getPortrait,
   getReport,
   getStudent,
   listPortraits,
   listReports,
+  listStudents,
   listReportVersions,
   patchReport,
   polishReport,
@@ -451,11 +477,13 @@ import RadarChart from '../components/RadarChart.vue'
 import ProgressSteps from '../components/ProgressSteps.vue'
 import { flow, setFlow, clearFlow } from '../composables/useFlow'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
+import { profileLabel } from '../utils/profileLabel'
 
 const route = useRoute()
 const router = useRouter()
 const mode = ref('list')
-const studentId = ref(1)
+const students = ref([])
+const studentId = ref(Number(currentStudentId.value) || null)
 const jobCode = ref('')
 const jobOptions = ref([])
 const jobSearching = ref(false)
@@ -538,15 +566,18 @@ const matchAnalysis = computed(() => report.value.匹配分析 || {})
 const careerGoal = computed(() => report.value.职业目标与路径 || {})
 const plan = computed(() => report.value.行动计划 || [])
 const evaluation = computed(() => report.value.评估与调整 || {})
-const resourcePack = computed(() => report.value.成长资源包 || { 推荐: [] })
 
 // ---- 章节锚点导航（M5） ----
-const tocSections = computed(() => {
-  const base = ['学生概况', '匹配分析', '职业目标与路径', '行动计划', '评估与调整']
-  if (resourcePack.value.推荐?.length) base.push('成长资源包')
-  return base
-})
+const tocSections = computed(() => ['学生概况', '匹配分析', '职业目标与路径', '行动计划', '评估与调整'])
 const activeSection = ref('')
+const tocCollapsed = ref(false)
+const openPlanBasis = ref({})
+const planBasisKey = (si, i) => `${si}-${i}`
+const isPlanBasisOpen = (si, i) => !!openPlanBasis.value[planBasisKey(si, i)]
+const togglePlanBasis = (si, i) => {
+  const key = planBasisKey(si, i)
+  openPlanBasis.value = { ...openPlanBasis.value, [key]: !openPlanBasis.value[key] }
+}
 const scrollToSection = (name) => {
   activeSection.value = name
   document.getElementById(`sec-${name}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -604,7 +635,6 @@ const searchJobs = async (query) => {
   }
 }
 
-const reportScope = ref('mine')
 const displayStudentId = computed(
   () => Number(currentStudentId.value || flow.student_id || 0)
 )
@@ -612,16 +642,84 @@ const fetchList = async () => {
   loadingList.value = true
   try {
     const sid = displayStudentId.value
-    const data = await listReports(reportScope.value === 'mine' && sid ? sid : undefined)
-    items.value = data.items
+    if (!sid) {
+      items.value = []
+      return
+    }
+    const data = await listReports(sid)
+    items.value = data.items || []
+    // 已有报告说明前置匹配与报告均已完成，回填流程状态，避免步骤条误显示“请先完成前置项”
+    if (data.items.some((r) => Number(r.student_id) === sid)) {
+      const latest = data.items.find((r) => Number(r.student_id) === sid)
+      setFlow({
+        student_id: sid,
+        match_done: true,
+        report_done: true,
+        ...(flow.job_code ? {} : { job_code: latest.job_code, job_name: latest.职位名称 || '' }),
+      })
+    } else if (Number(flow.student_id) === Number(sid)) {
+      setFlow({ report_done: false })
+    }
   } finally {
     loadingList.value = false
   }
 }
 
+const onStudentChange = () => {
+  if (!studentId.value) return
+  setCurrentStudent(studentId.value)
+  setFlow({
+    student_id: studentId.value,
+    student_name: students.value.find((s) => Number(s.student_id) === Number(studentId.value))?.name || '',
+    job_code: '',
+    job_name: '',
+    match_done: false,
+    report_done: false,
+  })
+  mode.value = 'list'
+  detail.value = null
+  fetchList()
+}
+
+const removeReport = async (id) => {
+  try {
+    await ElMessageBox.confirm(
+      '删除后该报告及其历史版本不可恢复，确定删除？',
+      '删除报告',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteReport(id)
+    ElMessage.success('报告已删除')
+    if (mode.value === 'detail' && detail.value?.id === id) {
+      mode.value = 'list'
+      detail.value = null
+    }
+    await fetchList()
+  } catch (err) {
+    ElMessage.error(err?.message || '删除失败，请稍后重试')
+  }
+}
+
 const generate = async () => {
   if (!studentId.value || !jobCode.value) {
-    ElMessage.warning('请填写学生编号并选择目标岗位')
+    ElMessage.warning('请先生成画像并选择目标岗位')
+    return
+  }
+  try {
+    const existingList = await listReports(studentId.value)
+    const existing = (existingList.items || []).find((r) => r.job_code === jobCode.value)
+    if (existing) {
+      await ElMessageBox.confirm(
+        `该学生已有一份「${existing.职位名称 || jobCode.value}」报告（${(existing.created_at || '').slice(0, 16)}），仍要生成新报告吗？`,
+        '已有同岗位报告',
+        { type: 'info', confirmButtonText: '仍要生成', cancelButtonText: '取消' }
+      )
+    }
+  } catch {
     return
   }
   generating.value = true
@@ -652,6 +750,7 @@ const generate = async () => {
 const openDetail = async (id) => {
   mode.value = 'detail'
   loadingDetail.value = true
+  openPlanBasis.value = {}
   try {
     detail.value = await getReport(id)
   } finally {
@@ -752,6 +851,12 @@ const polish = async (section) => {
 }
 
 onMounted(async () => {
+  try {
+    const data = await listStudents()
+    students.value = data.items || []
+  } catch {
+    students.value = []
+  }
   // 前置提醒（非阻塞）：优先路由 query → 流程状态 → 全局当前学生（跨标签页恢复）
   const savedSid = Number(route.query.student_id || flow.student_id || currentStudentId.value || 0)
   if (!savedSid) {
@@ -829,6 +934,7 @@ onMounted(async () => {
 
 <style scoped>
 .card-head { display: flex; justify-content: space-between; align-items: center; }
+.profile-static { color: var(--warm-text); font-size: 14px; }
 .card-head > div { display: flex; gap: 10px; align-items: center; }
 .card-title { font-weight: 600; }
 .header-note { font-size: 13px; color: var(--warm-text-muted); }
@@ -837,10 +943,32 @@ onMounted(async () => {
 .missing-tag { margin-left: 6px; }
 .report-title { text-align: center; margin: 8px 0 6px; color: var(--warm-text); }
 .report-meta { text-align: center; font-size: 13px; color: var(--warm-text-muted); margin-bottom: 20px; }
-.section-card { margin-bottom: 16px; }
+.section-card { margin-bottom: 20px; }
+.section-card :deep(.el-card__header) {
+  padding: 14px 0 12px;
+  border-bottom: 1px solid #e5e7eb;
+}
+.section-card :deep(.el-card__body) { padding: 16px 0 6px; }
+.section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #1f2329;
+  line-height: 1.4;
+}
+.section-title::before {
+  content: '';
+  width: 4px;
+  height: 16px;
+  border-radius: 2px;
+  background: #1f2329;
+  flex-shrink: 0;
+}
 .sec-head { display: flex; justify-content: space-between; align-items: center; }
 .sec-actions { display: flex; gap: 8px; }
-.prose { color: var(--warm-text); line-height: 1.9; white-space: pre-wrap; }
+.prose { max-width: 820px; font-size: 15px; color: var(--warm-text); line-height: 1.9; white-space: pre-wrap; }
 .match-top { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
 .match-score .score-num { font-size: 32px; font-weight: 700; color: var(--warm-accent); }
 .match-score .score-unit { color: var(--warm-text-muted); }
@@ -850,23 +978,50 @@ onMounted(async () => {
 .dim-head { display: flex; justify-content: space-between; margin-bottom: 4px; color: var(--warm-text); }
 .dim-score { font-size: 13px; color: var(--warm-text-muted); }
 .adv-row { margin-top: 16px; }
-.sub-title { margin: 16px 0 8px; color: var(--warm-text); font-weight: 600; }
+.sub-title { margin: 18px 0 8px; color: var(--warm-text); font-size: 15px; font-weight: 600; }
 .note-row { display: flex; gap: 10px; margin-bottom: 10px; align-items: flex-start; }
-.note-text { color: var(--warm-text-secondary); line-height: 1.8; }
+.note-text { font-size: 14px; color: var(--warm-text-secondary); line-height: 1.8; }
 .notes { flex: 1; }
 .skill-group { display: flex; gap: 12px; margin-bottom: 10px; }
 .skill-label { flex: 0 0 64px; color: var(--warm-text-secondary); font-size: 14px; line-height: 24px; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
-.evidence-line { color: var(--warm-text-secondary); line-height: 1.9; }
+.evidence-line { font-size: 14px; color: var(--warm-text-secondary); line-height: 1.9; }
 .goal-line { color: var(--warm-text); margin-bottom: 12px; }
 .path-timeline { padding: 4px 4px 4px 8px; }
 .path-alt { margin-left: 8px; }
 .plan-stage { margin-bottom: 16px; }
 .stage-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .stage-cycle { color: var(--warm-text-muted); font-size: 13px; }
-.plan-item { margin-bottom: 8px; }
-.plan-action { color: var(--warm-text); }
-.plan-basis { margin-left: 12px; color: var(--warm-text-muted); font-size: 13px; }
+.plan-item { margin-bottom: 10px; }
+.plan-item-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.plan-action { flex: 1; color: var(--warm-text); line-height: 1.75; }
+.plan-basis-toggle {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 2px;
+  padding: 2px 7px;
+  border: none;
+  border-radius: 999px;
+  background: #f5f6f8;
+  color: var(--warm-text-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+}
+.plan-basis-toggle:hover { background: #e9ebee; color: #1f2329; }
+.basis-arrow { display: inline-block; transition: transform 0.15s ease; }
+.plan-item-head.open .basis-arrow { transform: rotate(180deg); }
+.plan-basis-panel {
+  margin: 6px 0 0 18px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #f7f8fa;
+  color: var(--warm-text-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+}
 .note-edit-row { display: flex; gap: 10px; margin-bottom: 12px; align-items: flex-start; }
 .note-dim { margin-top: 6px; }
 .stage-edit { border: 1px solid var(--glass-border); border-radius: 6px; padding: 12px; margin-bottom: 12px; }
@@ -915,20 +1070,35 @@ onMounted(async () => {
 .drill-actions { margin-top: 12px; display: flex; gap: 10px; }
 .cheatsheet-link { font-size: 13px; }
 
-/* 章节锚点导航（M5）：右侧悬浮，窄屏隐藏 */
+/* 章节锚点导航（M5）：独立侧栏，可收起，不遮挡正文与操作按钮 */
+.report-layout { display: flex; gap: 12px; align-items: flex-start; }
+.report-main { flex: 1; min-width: 0; }
 .report-toc {
-  position: fixed;
-  right: 20px;
-  top: 120px;
-  z-index: 20;
+  position: sticky;
+  top: 16px;
+  flex-shrink: 0;
   background: #ffffff;
-  border: none;
-  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.05);
+  border: 1px solid #eef0f3;
   border-radius: 8px;
-  padding: 10px 6px;
+  padding: 8px 6px;
   width: 124px; /* 容纳最长条目"职业目标与路径"（7字×13px + item/容器内边距） */
 }
-.toc-title { text-align: center; font-size: 12px; color: var(--warm-text-muted); margin-bottom: 6px; }
+.report-toc.collapsed { width: 48px; padding: 8px 4px; }
+.toc-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 6px; }
+.report-toc.collapsed .toc-head { justify-content: center; }
+.toc-title { font-size: 12px; color: var(--warm-text-muted); padding-left: 4px; }
+.toc-toggle {
+  border: none;
+  background: #f5f6f8;
+  color: var(--warm-text-secondary);
+  font-size: 12px;
+  line-height: 20px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.toc-toggle:hover { background: #e9ebee; color: var(--warm-text); }
 .toc-item {
   padding: 5px 8px;
   font-size: 13px;
@@ -940,16 +1110,17 @@ onMounted(async () => {
 .toc-item:hover { background: #f5f6f8; color: #1f2329; }
 .toc-item.active { background: #e9ebee; color: #1f2329; font-weight: 600; }
 @media (max-width: 992px) {
-  .report-toc { display: none; }
+  .report-layout { flex-direction: column-reverse; }
+  .report-toc { position: static; width: 100%; }
+  .report-toc.collapsed { width: 100%; }
 }
 
 /* 历史版本与对比（P2-3） */
-.ver-tip { font-size: 12px; color: var(--warm-text-muted); line-height: 1.7; margin-bottom: 10px; }
 .ver-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px dashed #eef0f2; }
 .ver-main { min-width: 0; }
 .ver-title { font-size: 13px; color: var(--warm-text); font-weight: 500; }
 .ver-sub { font-size: 12px; color: var(--warm-text-muted); margin-top: 2px; }
 .ver-compare { margin-top: 12px; background: #f7f8fa; border-radius: 8px; padding: 10px 12px; }
 .ver-compare-title { font-size: 13px; color: var(--warm-text); font-weight: 600; margin-bottom: 6px; }
-.ver-change { font-size: 12.5px; color: var(--warm-text-secondary); line-height: 1.8; }
+.ver-change { font-size: 13px; color: var(--warm-text-secondary); line-height: 1.8; }
 </style>

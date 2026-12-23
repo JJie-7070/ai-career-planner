@@ -65,3 +65,10 @@ class ResumeOptimizeRequest(BaseModel):
     student_id: int
     job_code: str = Field(min_length=1)
     template_id: str = Field(default="tech")
+
+
+class ResumeSuggestionApplyRequest(BaseModel):
+    """采纳待确认建议并重新生成简历：text 为用户确认后的新内容/真实补充。"""
+
+    student_id: int
+    text: str = ""

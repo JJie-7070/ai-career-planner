@@ -54,15 +54,20 @@ SYSTEM_TEMPLATE = """你是大学生职业规划智能体的 AI 助手，运行�
 10. 每次最终回复（不再调用工具的那一轮）末尾追加一个后续操作块，格式如下（前后不附加其他说明）：
 【后续操作】
 ```json
-{{"followups": [{{"label": "跑一次匹配", "type": "fill", "value": "帮我匹配 Java 岗"}}, {{"label": "查看证据链", "type": "route", "value": "/match?match_id=12"}}]}}
+{{"followups": [{{"label": "跑一次匹配", "type": "fill", "value": "帮我匹配 Java 岗"}}, {{"label": "查看得分依据", "type": "route", "value": "/match?match_id=12"}}]}}
 ```
 后续操作要求：最多 3 项；label 不超过 8 个字；type 只能是 fill（value 为建议用户说的原话）或 route（value 为 / 开头的站内路由，可带 student_id/job_code/match_id/report_id 参数定位）；没有合适的操作时省略整个块。
 当前学生上下文：{student_line}
+无学生档案时：先简短说明需要先创建画像，并给出「我的画像」上传简历或表单填写两种方式；用户只是询问平台用法或通用职业问题时正常回答，不要调用需要学生数据的工具，也不要编造数据。
 """
 
 
 def _system_prompt(ctx: AgentContext) -> str:
-    line = f"#{ctx.default_student_id} {ctx.student_name}" if ctx.default_student_id else "未选择（工具会返回提示）"
+    line = (
+        f"#{ctx.default_student_id} {ctx.student_name}"
+        if ctx.default_student_id
+        else "未选择（尚无画像：先引导用户到「我的画像」创建；工具会返回提示）"
+    )
     return SYSTEM_TEMPLATE.format(student_line=line)
 
 
@@ -80,11 +85,11 @@ CONTRACT_FORBIDDEN_RE = re.compile(
 # 兜底清洗映射：重写仍失败时把工具名替换为对应的业务用语
 _CONTRACT_FALLBACK = {
     "get_student_summary": "画像摘要", "get_direction_top": "方向推荐",
-    "get_match_history": "匹配历史", "get_match_detail": "匹配证据链",
+    "get_match_history": "匹配历史", "get_match_detail": "得分依据",
     "get_report_status": "报告状态", "get_plan_status": "计划进度",
     "get_plan_tasks": "计划任务", "get_interview_summary": "面试评估摘要",
     "run_match": "人岗匹配", "create_report": "生成报告",
-    "sync_profile_from_task": "技能同步", "optimize_resume": "简历优化",
+    "sync_profile_from_task": "技能记入画像", "optimize_resume": "简历优化",
     "start_mock_interview": "模拟面试", "navigate": "页面跳转",
 }
 
@@ -169,6 +174,10 @@ def _sanitize_internal_terms(text: str) -> str:
         ("岗位池", "可推荐岗位"),
         ("中性分", "居中水平"),
         ("矩阵推荐", "方向推荐"),
+        ("证据链", "得分依据"),
+        ("四维", "四方面"),
+        ("同步技能到画像", "技能记入画像"),
+        ("点亮", "掌握"),
     ):
         text = text.replace(old, new)
     return text

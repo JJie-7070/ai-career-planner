@@ -370,9 +370,9 @@ class TestStructuredTasks:
         first, second = plan["任务"]
         assert first["skill_tags"] == []
         assert {"接口测试", "pytest"}.issubset(set(first["已掌握技能"]))
-        assert first["技能同步提示"] == "已掌握，无需同步"
+        assert first["技能同步提示"] == "已掌握，画像已有"
         assert second["已掌握技能"] == []
-        assert second["技能同步提示"] == "不涉及技能点亮"
+        assert second["技能同步提示"] == "不涉及技能掌握"
 
     def test_create_plan_persists_structured_fields(self, student, monkeypatch):
         from types import SimpleNamespace

@@ -13,17 +13,7 @@
     <el-card class="page-card" shadow="never">
       <template #header>
         <div class="card-head">
-          <span>我的画像</span>
-          <div class="lookup">
-            <el-input
-              v-model="lookupId"
-              placeholder="按学生编号查询已有画像"
-              style="width: 220px"
-              clearable
-              @keyup.enter="lookup"
-            />
-            <el-button type="primary" plain :loading="lookupLoading" @click="lookup">查询</el-button>
-          </div>
+          <span class="card-title">我的画像</span>
         </div>
       </template>
 
@@ -40,21 +30,20 @@
           >
             <el-icon class="el-icon--upload" :size="42"><UploadFilled /></el-icon>
             <div class="el-upload__text">拖拽简历到此处，或<em>点击上传</em></div>
-            <template #tip>
-              <div class="el-upload__tip">支持 .docx / .pdf，不超过 10MB，解析并生成画像约需十几秒</div>
-            </template>
           </el-upload>
           <ProgressSteps
             v-else
             :steps="parseSteps"
             :active="progressActive"
             :elapsed="elapsed"
-            :tip="progressStage || '页面完成后将自动展示画像结果'"
+            :tip="progressStage"
           />
+          <div v-if="!formLoading" class="upload-tip">支持 .docx / .pdf，单个文件不超过 10MB</div>
         </el-tab-pane>
 
         <!-- 表单填写 -->
         <el-tab-pane label="表单填写" name="form">
+          <div class="form-tip">至少填写一项；专业技能按「技能名：掌握程度」填写，例如「Vue：熟练」。</div>
           <el-form label-width="90px">
             <el-row :gutter="16">
               <el-col :span="8">
@@ -115,10 +104,6 @@
               <el-button type="primary" :loading="formLoading" @click="submitForm">
                 生成画像
               </el-button>
-              <span class="form-tip">
-                至少填写 专业技能 / 项目经历 / 实习经历 / 校园经历 / 自我评价 之一；
-                每条技能请按「技能名：掌握程度」填写，例如「Vue：熟练」
-              </span>
             </el-form-item>
           </el-form>
         </el-tab-pane>
@@ -131,7 +116,7 @@
       <el-alert type="success" :closable="false" class="goto-alert">
         <template #title>
           <div class="goto-row">
-            <span><template v-if="profile.姓名">已为{{ profile.姓名 }}生成画像</template><template v-else>画像已生成</template>，可直接前往人岗匹配查看差距与依据</span>
+            <span><template v-if="profile.姓名">已为{{ profile.姓名 }}生成画像</template><template v-else>画像已生成</template></span>
             <el-button type="primary" size="small" :icon="'Connection'" @click="goMatch">
               带画像去匹配
             </el-button>
@@ -214,7 +199,6 @@
               :series="dimSeries"
               :height="240"
             />
-            <div class="dim-note">雷达分值为示意：强 = 90 · 中 = 60 · 弱 = 30</div>
           </el-col>
           <el-col :span="14">
             <div class="dims">
@@ -248,7 +232,7 @@
       <el-card class="page-card" shadow="never">
         <template #header>
           <div class="card-head">
-            <span>我的画像档案</span>
+            <span class="card-title">我的画像档案</span>
             <div class="lookup">
               <el-input
                 v-model="archiveKeyword"
@@ -259,13 +243,12 @@
                 @clear="fetchArchive"
               />
               <el-button type="primary" plain :loading="archiveLoading" @click="fetchArchive">搜索</el-button>
-              <el-button type="primary" @click="pageTab = 'profile'">+ 新建画像</el-button>
+              <el-button type="primary" @click="startNewProfile">+ 新建画像</el-button>
             </div>
           </div>
         </template>
-        <el-table v-loading="archiveLoading" :data="archiveItems" stripe>
-          <el-table-column prop="student_id" label="编号" width="60" />
-          <el-table-column label="姓名" width="140">
+        <el-table v-loading="archiveLoading" :data="archiveItems" size="small" stripe>
+          <el-table-column label="姓名" width="120">
             <template #default="{ row }">
               <span class="name-cell">
                 {{ row.name || '未命名' }}
@@ -273,28 +256,35 @@
               </span>
             </template>
           </el-table-column>
-          <el-table-column prop="学历" label="学历" width="90" />
-          <el-table-column prop="专业" label="专业" min-width="150" show-overflow-tooltip />
-          <el-table-column label="生成方式" width="110" align="center">
+          <el-table-column label="备注" min-width="150">
+            <template #default="{ row }">
+              <span class="remark-text">{{ row.remark || '—' }}</span>
+              <el-button link type="primary" size="small" class="remark-edit" @click="editRemark(row)">
+                {{ row.remark ? '修改' : '添加' }}
+              </el-button>
+            </template>
+          </el-table-column>
+          <el-table-column prop="学历" label="学历" width="70" />
+          <el-table-column prop="专业" label="专业" min-width="110" show-overflow-tooltip />
+          <el-table-column label="生成方式" width="100" align="center">
             <template #default="{ row }">
               <el-tag :type="row.input_type === 'resume' ? 'primary' : 'success'" size="small">
                 {{ row.input_type === 'resume' ? '简历解析' : '表单填写' }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="完整度" width="120" align="center">
+          <el-table-column label="完整度" width="110" align="center">
             <template #default="{ row }">
               <el-progress :percentage="Math.round(row.completeness || 0)" :stroke-width="8" :color="scoreColor" />
             </template>
           </el-table-column>
-          <el-table-column label="竞争力" width="80" align="center">
+          <el-table-column label="竞争力" width="70" align="center">
             <template #default="{ row }">{{ row.competitiveness ?? '-' }}</template>
           </el-table-column>
-          <el-table-column prop="report_count" label="报告数" width="80" align="center" />
-          <el-table-column label="创建时间" width="150" align="center">
+          <el-table-column label="创建时间" width="130" align="center">
             <template #default="{ row }">{{ (row.created_at || '').slice(0, 16) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="150" fixed="right" align="center">
+          <el-table-column label="操作" width="130" align="center">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="archiveViewProfile(row)">查看画像</el-button>
               <el-dropdown trigger="click" @command="(cmd) => onArchiveCommand(cmd, row)">
@@ -332,6 +322,7 @@ import {
   listStudents,
   deleteStudent,
   reuploadResume,
+  updateStudentRemark,
 } from '../api'
 import RadarChart from '../components/RadarChart.vue'
 import ProgressSteps from '../components/ProgressSteps.vue'
@@ -342,8 +333,6 @@ const route = useRoute()
 const router = useRouter()
 const tab = ref('resume')
 const formLoading = ref(false)
-const lookupId = ref('')
-const lookupLoading = ref(false)
 const result = ref(null)
 const degrees = ['博士', '硕士', '本科', '专科']
 
@@ -422,6 +411,27 @@ const archiveKeyword = ref('')
 const archiveUploadingId = ref(null)
 const archiveFileInput = ref(null)
 const archiveTargetRow = ref(null)
+const forceNewProfile = ref(false)
+
+const startNewProfile = () => {
+  forceNewProfile.value = true
+  pageTab.value = 'profile'
+  result.value = null
+}
+
+const editRemark = (row) => {
+  ElMessageBox.prompt('给这份画像档案起一个备注名，便于区分（如“2026 春招版”）', '编辑备注', {
+    confirmButtonText: '保存',
+    cancelButtonText: '取消',
+    inputValue: row.remark || '',
+    inputPlaceholder: '最多 40 字，可留空',
+  }).then(async ({ value }) => {
+    const remark = (value || '').trim().slice(0, 40)
+    await updateStudentRemark(row.student_id, remark)
+    row.remark = remark
+    ElMessage.success('备注已保存')
+  }).catch(() => {})
+}
 
 const isArchiveCurrent = (row) =>
   Number(flow.student_id || currentStudentId.value) === Number(row.student_id)
@@ -443,8 +453,7 @@ watch(pageTab, (tab) => {
 
 const archiveViewProfile = async (row) => {
   pageTab.value = 'profile'
-  lookupId.value = String(row.student_id)
-  await lookup()
+  await viewStudentProfile(row.student_id)
 }
 
 const archiveOpenPlan = (row) => {
@@ -462,7 +471,7 @@ const archiveSetCurrent = (row) => {
     report_done: false,
   })
   setCurrentStudent(row.student_id)
-  ElMessage.success(`当前学生已切换为「${row.name || `学生 ${row.student_id}`}」`)
+  ElMessage.success(`当前画像已切换为「${row.name || `画像 ${row.student_id}`}」`)
 }
 
 const triggerArchiveUpload = (row) => {
@@ -528,23 +537,11 @@ onMounted(async () => {
       report_done: false,
     })
   }
-  lookupId.value = String(sid)
-  lookupLoading.value = true
   try {
-    const data = await getStudent(sid)
-    result.value = {
-      student_id: data.student_id,
-      input_type: data.input_type,
-      profile: data.profile,
-      completeness: data.completeness,
-      competitiveness: data.competitiveness,
-      competitiveness_reason: data.profile?.竞争力理由 || '',
-    }
+    await viewStudentProfile(sid, false)
   } catch {
     // 画像已失效：静默清空流程状态
     flow.student_id = undefined
-  } finally {
-    lookupLoading.value = false
   }
 })
 
@@ -577,16 +574,39 @@ const showResult = (data) => {
 }
 
 const doUpload = async ({ file }) => {
+  let mode = 'new'
+  if (currentStudentId.value && !forceNewProfile.value) {
+    try {
+      await ElMessageBox.confirm(
+        '你已有当前画像。上传这份简历是更新当前画像，还是新建一份画像档案？',
+        '上传简历',
+        {
+          confirmButtonText: '更新当前画像',
+          cancelButtonText: '新建画像档案',
+          distinguishCancelAndClose: true,
+          type: 'info',
+        }
+      )
+      mode = 'update'
+    } catch (action) {
+      if (action !== 'cancel') return
+      mode = 'new'
+    }
+  }
   formLoading.value = true
   startProgress()
   progressStage.value = '解析简历内容'
   try {
-    const { task_id } = await uploadResume(file)
+    const req = mode === 'update'
+      ? reuploadResume(currentStudentId.value, file)
+      : uploadResume(file)
+    const { task_id } = await req
     showResult(await pollTask(task_id, onTaskUpdate))
   } catch (err) {
     // axios HTTP 错误已由拦截器提示；仅补任务失败/超时的提示
     if (!err?.response) ElMessage.error(err?.message || '画像生成失败')
   } finally {
+    forceNewProfile.value = false
     stopProgress()
     formLoading.value = false
   }
@@ -617,23 +637,17 @@ const submitForm = async () => {
   }
 }
 
-const lookup = async () => {
-  const id = Number(lookupId.value)
-  if (!id) {
-    ElMessage.warning('请输入学生编号')
-    return
+const viewStudentProfile = async (id, resetFlow = true) => {
+  const data = await getStudent(id)
+  result.value = {
+    student_id: data.student_id,
+    input_type: data.input_type,
+    profile: data.profile,
+    completeness: data.completeness,
+    competitiveness: data.competitiveness,
+    competitiveness_reason: data.profile?.竞争力理由 || '',
   }
-  lookupLoading.value = true
-  try {
-    const data = await getStudent(id)
-    result.value = {
-      student_id: data.student_id,
-      input_type: data.input_type,
-      profile: data.profile,
-      completeness: data.completeness,
-      competitiveness: data.competitiveness,
-      competitiveness_reason: data.profile?.竞争力理由 || '',
-    }
+  if (resetFlow) {
     setFlow({
       student_id: data.student_id,
       student_name: data.profile?.姓名 || '',
@@ -643,8 +657,6 @@ const lookup = async () => {
       report_done: false,
     })
     setCurrentStudent(data.student_id)
-  } finally {
-    lookupLoading.value = false
   }
 }
 </script>
@@ -660,6 +672,8 @@ const lookup = async () => {
 .page-tabs :deep(.el-tabs__header) { margin-bottom: 0; }
 .page-tabs :deep(.el-tabs__nav-wrap::after) { display: none; }
 .name-cell { display: inline-flex; align-items: center; gap: 6px; }
+.remark-text { color: var(--warm-text-secondary); }
+.remark-edit { margin-left: 6px; }
 /* 画像结果以纯文本/列表为主，白卡 + 细边保证可读性 */
 .result-card {
   background: #ffffff;
@@ -678,7 +692,8 @@ const lookup = async () => {
 .lookup { display: flex; gap: 8px; }
 .list-editor { width: 100%; }
 .list-row { display: flex; gap: 8px; margin-bottom: 8px; }
-.form-tip { margin-left: 12px; font-size: 13px; color: var(--warm-text-muted); }
+.upload-tip { margin-top: 8px; font-size: 12px; color: var(--warm-text-muted); }
+.form-tip { margin: 0 0 12px; font-size: 13px; color: var(--warm-text-muted); }
 .sec-title { margin: 16px 0 8px; color: var(--warm-text); font-weight: 600; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .plain-list { padding-left: 20px; color: var(--warm-text-secondary); line-height: 1.8; }
@@ -690,7 +705,6 @@ const lookup = async () => {
 .dim-item { text-align: center; }
 .dim-name { margin-bottom: 6px; color: var(--warm-text-secondary); font-size: 14px; }
 .dim-row { margin-bottom: 8px; }
-.dim-note { text-align: center; font-size: 13px; color: var(--warm-text-muted); }
 .dim-collapse { margin-top: 8px; }
 .evidence-row { color: var(--warm-text-secondary); line-height: 1.8; }
 </style>

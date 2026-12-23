@@ -5,7 +5,9 @@
         <div class="card-head">
           <div class="head-left">
             <span class="card-title">模拟面试</span>
-            <span class="header-note">支持实时语音通话与文字作答 · 不保存音频，仅保存文字回答</span>
+            <span class="header-note">
+              {{ studentName ? `当前画像：${studentName} · ` : '' }}语音/文字作答 · 不保存音频
+            </span>
           </div>
           <el-button v-if="step !== 'setup' && session" link type="primary" @click="backToSetup">
             返回面试准备
@@ -31,7 +33,7 @@
                 clearable
                 :remote-method="searchJobs"
                 :loading="setup.jobSearching"
-                placeholder="输入关键词搜索岗位（建议选已匹配/出过报告的岗位）"
+                placeholder="输入关键词搜索岗位"
                 style="width: 100%; max-width: 520px"
               >
                 <el-option
@@ -48,7 +50,7 @@
                 <el-radio-button value="general">综合面</el-radio-button>
               </el-radio-group>
               <span class="inline-tip">
-                {{ setup.mode === 'general' ? '综合/HR/行为面为主，按 STAR 追问' : '技术/项目题为主，结合简历与 JD 深挖' }}
+                {{ setup.mode === 'general' ? '偏综合与行为面，按真实经历追问' : '偏技术与项目，结合简历和岗位要求深挖' }}
               </span>
             </el-form-item>
             <el-form-item label="面试深度">
@@ -69,17 +71,10 @@
             <el-form-item label="即时反馈">
               <el-checkbox v-model="setup.wantFeedback">每题提交后给出即时点评（会多一次 AI 生成）</el-checkbox>
             </el-form-item>
-            <el-form-item label="轮次说明">
-              <span class="setup-note">
-                共 {{ MAX_QUESTIONS }} 题（含最多 {{ MAX_FOLLOWUPS }} 次追问）；遇到不会的题可标记跳过，评估时按依据不足处理；
-                结束后从专业准确性、项目深度、表达结构、岗位契合度四个维度生成评估（附回答原文依据与逐题参考答法），并记录薄弱技能。
-              </span>
-            </el-form-item>
             <el-form-item>
               <el-button type="primary" :loading="setup.loading" :disabled="!setup.jobCode" @click="startInterview">
                 开始模拟面试
               </el-button>
-              <span class="setup-tip">可直接文字作答，也可录音后转写为文字再编辑提交</span>
             </el-form-item>
           </el-form>
         </div>
@@ -174,7 +169,7 @@
           :percentage="Math.round((session.progress.answered / session.max_questions) * 100)"
           :stroke-width="8"
         />
-        <div v-if="!tts.available.value" class="tts-hint">当前环境没有可用中文播报音色，可直接阅读题目文字（不影响作答与评估）。</div>
+        <div v-if="!tts.available.value" class="tts-hint">当前环境没有可用中文播报音色，可直接阅读题目文字。</div>
         <el-alert v-if="errorMsg" type="error" :title="errorMsg" :closable="false" class="room-error" />
         <div v-if="finishing" class="eval-stage">{{ evalStage }}</div>
 
@@ -232,7 +227,7 @@
 
           <div class="answer-box">
             <div class="answer-label">
-              <span>你的回答（可语音转写后编辑，再提交）</span>
+              <span>你的回答</span>
               <span class="voice-hint" v-if="!recorder.supported()">当前浏览器不支持录音，请直接输入文本</span>
             </div>
             <el-input
@@ -240,22 +235,21 @@
               type="textarea"
               :rows="7"
               :disabled="submitting"
-              placeholder="点击下方「开始录音」用语音作答，或直接输入文字回答（建议 3-6 句，讲清思路与结果）"
+              placeholder="点击下方「开始录音」用语音作答，或直接输入文字回答"
             />
             <div v-if="recording && liveSpeech.supported && liveSpeech.text.value" class="live-subtitle">
-              实时字幕（参考，最终以转写文本为准）：{{ liveSpeech.text.value }}
+              实时字幕（参考）：{{ liveSpeech.text.value }}
             </div>
             <div class="voice-row">
               <template v-if="recording">
                 <el-button type="danger" @click="stopRecording">
                   停止录音（{{ recordingSeconds }}/{{ MAX_RECORD_SECONDS }}s）
                 </el-button>
-                <span class="voice-tip">录音上限 {{ MAX_RECORD_SECONDS }} 秒，到时自动停止并转写；不保存录音文件</span>
+                <span class="voice-tip">录音上限 {{ MAX_RECORD_SECONDS }} 秒，到时自动停止并转写；录音仅用于转写，不保存</span>
               </template>
               <template v-else-if="transcribing">
                 <el-button type="primary" plain loading>正在转写…</el-button>
                 <el-button plain @click="cancelTranscribe">取消转写</el-button>
-                <span class="voice-tip">转写中可继续编辑已有文字，完成后会自动追加</span>
               </template>
               <template v-else>
                 <el-button
@@ -272,7 +266,6 @@
                   :disabled="submitting"
                   @click="retryTranscribe"
                 >重新转写</el-button>
-                <span class="voice-tip">录音仅用于本次语音转文字，识别完成后立即删除，不保存录音文件</span>
               </template>
               <div class="voice-actions">
                 <el-button
@@ -327,7 +320,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -338,6 +331,7 @@ import {
   getInterviewRealtimeCapabilities,
   getInterviewSession,
   getPortrait,
+  getStudent,
   downloadInterviewExport,
   listInterviewSessions,
   listPortraits,
@@ -352,13 +346,12 @@ import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
 import { useLiveSpeech, useTts, useWavRecorder } from '../composables/useSpeech'
 
 const MAX_QUESTIONS = 6
-const MAX_FOLLOWUPS = 2
 const MAX_RECORD_SECONDS = 60
 
 const DIFFICULTY_HINTS = {
-  basic: '基础面：核心概念与常规实现，追问较浅',
-  standard: '标准面：基础与项目深挖各半',
-  deep: '深挖面：底层原理、性能并发与故障排查',
+  basic: '基础面：核心概念与常规实现',
+  standard: '标准面：基础与项目各半',
+  deep: '深挖面：原理、性能与故障排查',
 }
 
 const route = useRoute()
@@ -368,6 +361,7 @@ const studentId = currentStudentId
 const step = ref('setup')
 const session = ref(null)
 const history = ref([])
+const studentName = ref('')
 const answerDraft = ref('')
 const answerDuration = ref(0)
 const recording = ref(false)
@@ -424,10 +418,10 @@ const setup = reactive({
 const realtimeCapabilities = ref({ available: false, asr: false, tts: false })
 const difficultyHint = computed(() => DIFFICULTY_HINTS[setup.difficulty] || '')
 const voiceModeHint = computed(() => {
-  if (!realtimeCapabilities.value.available) return '实时语音暂不可用，当前使用文字/录音作答'
-  if (setup.voiceMode === 'classic') return '分步录音转写或直接输入文字，稳定可控'
+  if (!realtimeCapabilities.value.available) return '实时语音暂不可用，当前用文字/录音作答'
+  if (setup.voiceMode === 'classic') return '分步录音转写，或直接输入文字'
   return realtimeCapabilities.value.tts
-    ? '通话式连续对话：语音提问、语音作答，可随时打断'
+    ? '连续语音对话，可随时打断'
     : '通话式连续对话：语音作答 + 浏览器播报题目'
 })
 
@@ -466,6 +460,19 @@ const loadHistory = async () => {
     history.value = data.items || []
   } catch {
     history.value = []
+  }
+}
+
+const loadStudentName = async () => {
+  if (!studentId.value) {
+    studentName.value = ''
+    return
+  }
+  try {
+    const data = await getStudent(studentId.value)
+    studentName.value = data.profile?.姓名 || `学生 ${studentId.value}`
+  } catch {
+    studentName.value = ''
   }
 }
 
@@ -697,7 +704,7 @@ const finishNow = async ({ confirm = true } = {}) => {
     const total = session.value.max_questions || MAX_QUESTIONS
     try {
       await ElMessageBox.confirm(
-        `当前已完成 ${answered}/${total} 题，结束后将按已作答内容生成评估，未作答/标记不会的题目按依据不足处理。确定结束并评估？`,
+        `当前已完成 ${answered}/${total} 题，结束后将按已作答内容生成评估，未作答/标记不会的题目按缺少回答依据处理。确定结束并评估？`,
         '结束并评估',
         { type: 'info', confirmButtonText: '结束并评估', cancelButtonText: '继续作答' }
       )
@@ -759,7 +766,7 @@ const skipQuestion = async () => {
   if (!session.value || submitting.value) return
   try {
     await ElMessageBox.confirm(
-      '标记本题不会后将进入下一题，评估时按未作答处理（该维度依据不足不计分）。确定跳过？',
+      '标记本题不会后将进入下一题，评估时按未作答处理（这一项缺少回答依据，不计分）。确定跳过？',
       '标记不会',
       { type: 'warning', confirmButtonText: '确定跳过', cancelButtonText: '继续作答' }
     )
@@ -937,10 +944,23 @@ const onBeforeUnload = (e) => {
   }
 }
 
+watch(currentStudentId, async (id) => {
+  if (!id) {
+    studentName.value = ''
+    history.value = []
+    return
+  }
+  // 切换学生后回到准备区，避免把上一场面试继续展示给新学生
+  if (step.value !== 'setup') backToSetup()
+  await loadStudentName()
+  await loadHistory()
+})
+
 onMounted(async () => {
   window.addEventListener('beforeunload', onBeforeUnload)
   if (route.query.student_id) setCurrentStudent(Number(route.query.student_id))
   if (!studentId.value) return
+  await loadStudentName()
   await loadRealtimeCapabilities()
   await searchJobs('')
   const qJob = route.query.job_code
@@ -981,9 +1001,9 @@ onBeforeUnmount(() => {
 .card-title { font-weight: 600; }
 .header-note { font-size: 13px; color: var(--warm-text-muted); }
 .empty-wrap { padding: 16px 0; }
-.setup-box { background: #f7f8fa; border-radius: 10px; padding: 16px; margin-bottom: 8px; }
-.setup-form :deep(.el-form-item) { margin-bottom: 14px; }
-.setup-note { font-size: 13px; color: var(--warm-text-secondary); line-height: 1.8; }
+.setup-box { background: #f7f8fa; border-radius: 10px; padding: 14px; margin-bottom: 8px; }
+.setup-form :deep(.el-form-item) { margin-bottom: 12px; }
+.setup-note { font-size: 13px; color: var(--warm-text-secondary); line-height: 1.6; }
 .setup-tip { margin-left: 12px; font-size: 12px; color: var(--warm-text-muted); }
 .inline-tip { margin-left: 10px; font-size: 12px; color: var(--warm-text-muted); }
 .sec-title { margin: 14px 0 8px; color: var(--warm-text); font-weight: 600; }
@@ -1005,7 +1025,7 @@ onBeforeUnmount(() => {
 .fb-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; color: var(--warm-text); }
 .fb-comment { font-size: 13.5px; color: var(--warm-text); line-height: 1.8; margin-bottom: 6px; }
 .fb-line { font-size: 13px; color: var(--warm-text-secondary); line-height: 1.8; display: flex; gap: 8px; align-items: baseline; }
-.fb-tag { flex-shrink: 0; font-size: 11px; padding: 1px 6px; border-radius: 999px; background: #eef2f7; color: var(--warm-text-muted); }
+.fb-tag { flex-shrink: 0; font-size: 12px; padding: 1px 6px; border-radius: 999px; background: #eef2f7; color: var(--warm-text-muted); }
 .fb-tag.hit { background: #e9f4ec; color: #3f9d5c; }
 .fb-tag.miss { background: #fdf3e6; color: #b7791f; }
 .fb-tag.tip { background: #eef2ff; color: #4b5cc4; }
@@ -1027,7 +1047,7 @@ onBeforeUnmount(() => {
 .answer-box { margin-bottom: 8px; }
 .answer-label { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--warm-text-secondary); margin-bottom: 6px; }
 .voice-hint { font-size: 12px; color: #b7791f; }
-.live-subtitle { font-size: 12.5px; color: var(--warm-text-muted); margin-top: 6px; line-height: 1.7; }
+.live-subtitle { font-size: 13px; color: var(--warm-text-muted); margin-top: 6px; line-height: 1.7; }
 .voice-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .voice-tip { font-size: 12px; color: var(--warm-text-muted); }
 .voice-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
@@ -1047,11 +1067,11 @@ onBeforeUnmount(() => {
 .dim-name { width: 84px; font-size: 13px; color: var(--warm-text); font-weight: 500; flex-shrink: 0; }
 .dim-bar { flex: 1; }
 .dim-score { width: 46px; text-align: right; font-weight: 600; font-size: 13px; }
-.dim-comment { font-size: 12.5px; color: var(--warm-text-secondary); line-height: 1.7; margin-top: 6px; }
-.dim-evidence { display: flex; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 12.5px; color: var(--warm-text-muted); }
+.dim-comment { font-size: 13px; color: var(--warm-text-secondary); line-height: 1.7; margin-top: 6px; }
+.dim-evidence { display: flex; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 13px; color: var(--warm-text-muted); }
 .quote-text { color: var(--warm-text-secondary); }
 .dim-evidence.missing .quote-text { color: #c2554f; }
-.rubric-box { background: #f7f8fa; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: var(--warm-text-secondary); line-height: 1.8; }
+.rubric-box { background: #f7f8fa; border-radius: 8px; padding: 10px 12px; font-size: 13px; color: var(--warm-text-secondary); line-height: 1.8; }
 .rubric-rule { color: var(--warm-text); margin-bottom: 4px; }
 .rubric-row { display: flex; gap: 8px; }
 .rubric-name { width: 84px; flex-shrink: 0; color: var(--warm-text); }
@@ -1059,7 +1079,7 @@ onBeforeUnmount(() => {
 .eval-grid { margin-top: 4px; }
 .plain-list { margin: 0; padding-left: 18px; color: var(--warm-text-secondary); font-size: 13px; line-height: 1.9; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
-.delta { margin-left: 4px; font-size: 11px; }
+.delta { margin-left: 4px; font-size: 12px; }
 .delta.up { color: #3f9d5c; }
 .delta.down { color: #c2554f; }
 .dim-chip { display: inline-block; margin-right: 8px; font-size: 12px; color: var(--warm-text-secondary); white-space: nowrap; }

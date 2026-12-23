@@ -159,6 +159,15 @@ def _job_source_fields(conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE jobs SET source_type = 'enterprise_sample' WHERE source_type IS NULL OR source_type = ''")
 
 
+def _profile_remark_and_plan_lifecycle(conn: sqlite3.Connection) -> None:
+    """v8：学生档案备注列、成长计划版本/归档字段、画像历史来源字段。"""
+    from server.app.core.auth import ensure_auth_tables
+    from server.app.core.db import ensure_learning_tables
+
+    ensure_auth_tables(conn)
+    ensure_learning_tables(conn)
+
+
 # (version, name, apply_fn)：版本号严格递增，已应用的版本不会再执行
 MIGRATIONS: list[tuple[int, str, object]] = [
     (1, "baseline_all_tables", _baseline),
@@ -168,6 +177,7 @@ MIGRATIONS: list[tuple[int, str, object]] = [
     (5, "report_versions_table", _report_versions_table),
     (6, "learning_task_structure", _learning_task_structure),
     (7, "job_source_fields", _job_source_fields),
+    (8, "profile_remark_and_plan_lifecycle", _profile_remark_and_plan_lifecycle),
 ]
 
 

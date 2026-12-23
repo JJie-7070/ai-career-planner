@@ -23,6 +23,7 @@ from server.app.services.docx_export import MEDIA_TYPE, export_docx
 from server.app.services.report import (
     check_completeness,
     compare_report_version,
+    delete_report,
     generate_report,
     get_report,
     get_report_version,
@@ -117,6 +118,17 @@ def get_one(report_id: int, user: dict | None = Depends(get_optional_user)) -> d
         raise HTTPException(status_code=404, detail=f"报告不存在：{report_id}")
     assert_student_access(data["student_id"], user)
     return data
+
+
+@router.delete("/{report_id}")
+def remove_report(report_id: int, user: dict | None = Depends(get_optional_user)) -> dict:
+    current = get_report(report_id)
+    if current is None:
+        raise HTTPException(status_code=404, detail=f"报告不存在：{report_id}")
+    assert_student_access(current["student_id"], user)
+    if not delete_report(report_id):
+        raise HTTPException(status_code=404, detail=f"报告不存在：{report_id}")
+    return {"deleted": True}
 
 
 @router.patch("/{report_id}")

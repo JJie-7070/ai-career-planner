@@ -13,7 +13,7 @@
 import json
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from server.app.core.auth import get_optional_user
 from server.app.core.ownership import assert_owner
@@ -148,7 +148,8 @@ def list_students(
         where = ("WHERE " + " AND ".join(conds)) if conds else ""
         rows = conn.execute(
             "SELECT s.id, s.name, s.input_type, s.profile_json, s.completeness, s.competitiveness,"
-            " s.created_at, (SELECT COUNT(*) FROM reports r WHERE r.student_id = s.id) AS report_count"
+            " s.remark, s.created_at,"
+            " (SELECT COUNT(*) FROM reports r WHERE r.student_id = s.id) AS report_count"
             " FROM students s " + where + " ORDER BY s.id DESC",
             tuple(params),
         ).fetchall()
@@ -169,6 +170,7 @@ def list_students(
                 "专业": profile.get("专业", ""),
                 "completeness": row["completeness"],
                 "competitiveness": row["competitiveness"],
+                "remark": row["remark"] or "",
                 "report_count": row["report_count"],
                 "created_at": row["created_at"],
             }
@@ -268,7 +270,10 @@ async def reupload_profile(
 def _run_reprofile_task(student_id: int, old_row, resume_text: str, progress, resume_meta: dict | None = None) -> dict:
     """re-upload 任务主体：存档旧画像 → LLM 抽取 → 更新主表（id/name 不变）。"""
     progress(15, "保留历史版本")
-    archive_profile(student_id, old_row["profile_json"], old_row["completeness"], old_row["competitiveness"])
+    archive_profile(
+        student_id, old_row["profile_json"], old_row["completeness"], old_row["competitiveness"],
+        source="reupload",
+    )
     progress(30, "提取画像要点（约十几秒）")
     result = extract_from_resume_text(resume_text)
     progress(80, "计算评分并更新画像")
@@ -319,12 +324,40 @@ def student_growth(
     return data
 
 
+class StudentRemarkRequest(BaseModel):
+    """档案备注：用于区分同一账号下的多份画像档案。"""
+
+    remark: str = Field(default="", max_length=40)
+
+
+@router.patch("/{student_id}/remark")
+def update_student_remark(
+    student_id: int,
+    req: StudentRemarkRequest,
+    user: dict | None = Depends(get_optional_user),
+) -> dict:
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT id, user_id FROM students WHERE id = ?", (student_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"学生画像不存在：{student_id}")
+        _assert_student_access(row, user)
+        remark = " ".join((req.remark or "").split())[:40]
+        conn.execute("UPDATE students SET remark = ? WHERE id = ?", (remark, student_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"student_id": student_id, "remark": remark}
+
+
 @router.get("/{student_id}")
 def get_student(student_id: int, user: dict | None = Depends(get_optional_user)) -> dict:
     conn = get_conn()
     row = conn.execute(
-        "SELECT id, name, input_type, profile_json, completeness, competitiveness, created_at, user_id "
-        "FROM students WHERE id = ?",
+        "SELECT id, name, input_type, profile_json, completeness, competitiveness, remark,"
+        " created_at, user_id FROM students WHERE id = ?",
         (student_id,),
     ).fetchone()
     conn.close()
@@ -338,5 +371,6 @@ def get_student(student_id: int, user: dict | None = Depends(get_optional_user))
         "profile": json.loads(row["profile_json"]),
         "completeness": row["completeness"],
         "competitiveness": row["competitiveness"],
+        "remark": row["remark"] or "",
         "created_at": row["created_at"],
     }

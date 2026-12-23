@@ -45,7 +45,7 @@
       <span class="miss">缺失：{{ m.payload.缺失技能.join('、') }}</span>
     </div>
     <div class="tc-link">
-      <a @click="router.push(m.payload.详情路由)">查看证据链</a>
+      <a @click="router.push(m.payload.详情路由)">查看得分依据</a>
     </div>
   </div>
 
@@ -116,10 +116,10 @@
 
   <!-- 任务卡：技能同步 -->
   <div v-else-if="m.kind === 'sync'" class="ap-card">
-    <div class="tc-head">技能已同步到画像<span class="tc-state ok">完成</span></div>
+    <div class="tc-head">技能已记入画像<span class="tc-state ok">完成</span></div>
     <div class="tc-row">
-      <span class="k">已点亮</span>
-      <span class="v">{{ (m.payload.synced_skills || []).join('、') || '（画像中已含该技能）' }}</span>
+      <span class="k">已掌握</span>
+      <span class="v">{{ (m.payload.synced_skills || []).join('、') || '（画像里已有该技能）' }}</span>
     </div>
     <div class="tc-link"><a @click="router.push('/plan')">打开成长计划</a></div>
   </div>
@@ -128,7 +128,7 @@
   <div v-else-if="m.kind === 'confirm' && !m.handled" class="ap-card confirm">
     <div class="tc-head">待确认 · {{ confirmName(m.tool) }}</div>
     <div class="tc-args" v-if="formatArgs(m.arguments)">{{ formatArgs(m.arguments) }}</div>
-    <div class="tc-note">{{ m.描述 }}（将消耗一次 AI 生成）</div>
+    <div class="tc-note">{{ confirmDesc(m.tool) }}</div>
     <div class="tc-btns">
       <el-button size="small" type="primary" :loading="sending" :disabled="sending" @click="$emit('confirm', m, true)">确认执行</el-button>
       <el-button size="small" :disabled="sending" @click="$emit('confirm', m, false)">取消</el-button>
@@ -142,7 +142,7 @@
 <script setup>
 // Agent 消息渲染子组件：纯展示 + 将用户操作以事件上抛（确认/快捷操作/选择岗位）。
 import { useRouter } from 'vue-router'
-import { confirmName, formatArgs, renderMd, routeLabel } from './agentFormat'
+import { confirmDesc, confirmName, formatArgs, renderMd, routeLabel } from './agentFormat'
 
 defineProps({
   m: { type: Object, required: true },
@@ -190,7 +190,7 @@ const router = useRouter()
   max-width: 100%;
 }
 .ap-msg.dim {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--warm-text-muted);
   margin: 8px 0;
   padding: 0;
@@ -208,21 +208,21 @@ const router = useRouter()
 }
 .confirm { border-style: dashed; border-color: var(--warm-accent, #1f2329); background: #fcfcfd; }
 .tc-head { font-weight: 600; color: var(--warm-text); display: flex; align-items: center; gap: 8px; }
-.tc-state { margin-left: auto; font-size: 11px; border-radius: 999px; padding: 1px 8px; background: #f2f3f5; color: var(--warm-text-muted); }
+.tc-state { margin-left: auto; font-size: 12px; border-radius: 999px; padding: 1px 8px; background: #f2f3f5; color: var(--warm-text-muted); }
 .tc-state.ok { background: #e9f4ec; color: #3f9d5c; }
 .tc-state.run { background: #eef1f4; color: var(--warm-text); }
-.tc-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12.5px; }
+.tc-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 13px; }
 .tc-row .k { color: var(--warm-text-muted); }
 .tc-row .v { color: var(--warm-text); font-weight: 600; }
 .tc-total { margin-left: auto; font-weight: 700; color: var(--warm-text); }
 .dir-score { margin-left: auto; }
 .tc-dim { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
-.tc-dim span { font-size: 11.5px; background: #f2f3f5; border-radius: 999px; padding: 1px 8px; color: var(--warm-text-secondary); }
+.tc-dim span { font-size: 12px; background: #f2f3f5; border-radius: 999px; padding: 1px 8px; color: var(--warm-text-secondary); }
 .tc-dim .miss { background: #fdf2f2; color: #c2554f; }
 .tc-link { margin-top: 6px; font-size: 12px; color: var(--warm-text-muted); }
 .tc-link a { color: var(--warm-text-secondary); cursor: pointer; text-decoration: underline; }
-.tc-args { font-size: 12.5px; color: var(--warm-text-secondary); margin-top: 6px; }
-.tc-note { font-size: 11.5px; color: var(--warm-text-muted); margin-top: 4px; }
+.tc-args { font-size: 13px; color: var(--warm-text-secondary); margin-top: 6px; }
+.tc-note { font-size: 13px; color: var(--warm-text-secondary); margin-top: 6px; line-height: 1.7; }
 .tc-btns { margin-top: 10px; display: flex; gap: 8px; }
 
 .ap-msg.md { max-width: 100%; font-size: 14px; line-height: 1.85; }
@@ -232,7 +232,7 @@ const router = useRouter()
 .ap-msg.md :deep(ul) { margin: 6px 0; padding-left: 22px; }
 .ap-msg.md :deep(ol) { margin: 6px 0; padding-left: 22px; }
 .ap-msg.md :deep(li) { margin: 3px 0; }
-.ap-msg.md :deep(table) { border-collapse: collapse; margin: 10px 0; font-size: 12.5px; max-width: 100%; display: block; overflow-x: auto; }
+.ap-msg.md :deep(table) { border-collapse: collapse; margin: 10px 0; font-size: 13px; max-width: 100%; display: block; overflow-x: auto; }
 .ap-msg.md :deep(th), .ap-msg.md :deep(td) { border: 1px solid #e5e7eb; padding: 4px 9px; text-align: left; }
 .ap-msg.md :deep(th) { background: #f7f8fa; }
 .ap-msg.md :deep(a) { color: var(--warm-text-secondary); text-decoration: underline; cursor: pointer; }

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from server.app.core.db import ensure_learning_tables, ensure_match_results_table, get_conn
 from server.app.core.llm import chat_json
+from server.app.services.learning_resources import find_resources
 from server.app.services.match_store import get_latest_match
 
 MAX_SEEDS = 8  # 种子事项上限（控制 LLM 输入体积）
@@ -402,9 +403,18 @@ def create_plan(
         ensure_learning_tables(conn)
         srow = conn.execute("SELECT profile_json FROM students WHERE id = ?", (student_id,)).fetchone()
         profile_json = (srow["profile_json"] if srow else "") or "{}"
+        # 同一学生同一岗位只保留一份当前计划：旧计划归档为历史，不再参与同步与复测
+        conn.execute(
+            "UPDATE learning_plans SET status = 'archived', archived_at = datetime('now', 'localtime'),"
+            " updated_at = datetime('now', 'localtime')"
+            " WHERE student_id = ? AND COALESCE(job_code, '') = ? AND status = 'active'",
+            (student_id, job_code or ""),
+        )
+        based_on = last_profile_updated(student_id)
         cur = conn.execute(
-            "INSERT INTO learning_plans (student_id, job_code, title, weekly_hours) VALUES (?, ?, ?, ?)",
-            (student_id, job_code or "", draft.标题, weekly_hours),
+            "INSERT INTO learning_plans (student_id, job_code, title, weekly_hours, based_on_profile_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (student_id, job_code or "", draft.标题, weekly_hours, based_on),
         )
         plan_id = int(cur.lastrowid)
         for i, t in enumerate(draft.任务):
@@ -452,8 +462,8 @@ def get_plan(plan_id: int) -> dict | None:
     try:
         ensure_learning_tables(conn)
         prow = conn.execute(
-            "SELECT id, student_id, job_code, title, weekly_hours, status, created_at, updated_at "
-            "FROM learning_plans WHERE id = ?",
+            "SELECT id, student_id, job_code, title, weekly_hours, status, based_on_profile_at,"
+            " archived_at, created_at, updated_at FROM learning_plans WHERE id = ?",
             (plan_id,),
         ).fetchone()
         if prow is None:
@@ -503,9 +513,15 @@ def get_plan(plan_id: int) -> dict | None:
             if tags:
                 sync_hint = ""
             elif scan["mastered"]:
-                sync_hint = "已掌握，无需同步"
+                sync_hint = "已掌握，画像已有"
             else:
-                sync_hint = "不涉及技能点亮"
+                sync_hint = "不涉及技能掌握"
+            resource_text = " ".join([
+                title,
+                t.get("事项", ""),
+                "；".join(items),
+                t.get("资源起点", ""),
+            ])
             tasks.append({
                 **t,
                 "标题": title,
@@ -516,16 +532,26 @@ def get_plan(plan_id: int) -> dict | None:
                 "skill_tags": tags,
                 "已掌握技能": scan["mastered"],
                 "技能同步提示": sync_hint,
+                "学习资源": find_resources(resource_text, tags),
             })
         if any(t.get("skill_tags") for t in tasks):
             conn.commit()
     finally:
         conn.close()
     done = sum(1 for t in tasks if t["status"] == "done")
+    profile_updated_at = last_profile_updated(prow["student_id"])
+    stale = bool(
+        prow["status"] == "active"
+        and prow["based_on_profile_at"]
+        and profile_updated_at
+        and profile_updated_at > prow["based_on_profile_at"]
+    )
     return {
         **dict(prow),
         "任务": tasks,
         "进度": {"总数": len(tasks), "完成": done},
+        "profile_updated_at": profile_updated_at,
+        "stale": stale,
     }
 
 
@@ -535,20 +561,49 @@ def list_plans(student_id: int) -> list[dict]:
     try:
         ensure_learning_tables(conn)
         plans = [dict(r) for r in conn.execute(
-            "SELECT id, student_id, job_code, title, weekly_hours, status, created_at "
-            "FROM learning_plans WHERE student_id = ? ORDER BY id DESC",
+            "SELECT id, student_id, job_code, title, weekly_hours, status, based_on_profile_at,"
+            " archived_at, created_at FROM learning_plans WHERE student_id = ?"
+            " ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, id DESC",
             (student_id,),
         ).fetchall()]
+        profile_updated_at = last_profile_updated(student_id)
+        srow = conn.execute("SELECT profile_json FROM students WHERE id = ?", (student_id,)).fetchone()
+        try:
+            profile_skills = {
+                str(s).split("：", 1)[0].split(":", 1)[0].strip()
+                for s in (json.loads((srow["profile_json"] if srow else "") or "{}").get("专业技能") or [])
+            }
+        except (ValueError, TypeError):
+            profile_skills = set()
         for p in plans:
             row = conn.execute(
                 "SELECT COUNT(*) AS total,"
-                " SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) AS done,"
-                " SUM(CASE WHEN status='done' AND skill_tags != '[]' AND synced_at = '' THEN 1 ELSE 0 END) AS pending_sync"
+                " SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) AS done"
                 " FROM learning_tasks WHERE plan_id = ?",
                 (p["id"],),
             ).fetchone()
+            pending_rows = conn.execute(
+                "SELECT skill_tags FROM learning_tasks"
+                " WHERE plan_id = ? AND status = 'done' AND skill_tags != '[]' AND synced_at = ''",
+                (p["id"],),
+            ).fetchall()
+            pending = 0
+            for pr in pending_rows:
+                try:
+                    tags = json.loads(pr["skill_tags"] or "[]")
+                except ValueError:
+                    tags = []
+                if any(tag not in profile_skills for tag in tags):
+                    pending += 1
             p["进度"] = {"总数": row["total"], "完成": row["done"] or 0}
-            p["待同步技能"] = row["pending_sync"] or 0
+            p["待同步技能"] = pending
+            p["profile_updated_at"] = profile_updated_at
+            p["stale"] = bool(
+                p["status"] == "active"
+                and p["based_on_profile_at"]
+                and profile_updated_at
+                and profile_updated_at > p["based_on_profile_at"]
+            )
     finally:
         conn.close()
     return plans
@@ -577,11 +632,114 @@ def update_task_status(plan_id: int, task_id: int, status: str) -> dict | None:
     return get_plan(plan_id)
 
 
+def update_plan_fields(plan_id: int, payload: dict) -> dict | None:
+    """编辑计划设置：标题 / 每周可投入小时数。"""
+    fields: dict = {}
+    if payload.get("title") is not None:
+        title = str(payload["title"]).strip()
+        if title:
+            fields["title"] = title[:60]
+    if payload.get("weekly_hours") is not None:
+        try:
+            hours = int(payload["weekly_hours"])
+        except (TypeError, ValueError):
+            raise ValueError("每周可投入小时数必须是整数")
+        if hours < 1 or hours > 40:
+            raise ValueError("每周可投入小时数需在 1-40 之间")
+        fields["weekly_hours"] = hours
+    if not fields:
+        raise ValueError("未提供要修改的计划字段")
+    conn = get_conn()
+    try:
+        ensure_learning_tables(conn)
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        cur = conn.execute(
+            f"UPDATE learning_plans SET {sets}, updated_at = datetime('now', 'localtime') WHERE id = ?",
+            (*fields.values(), plan_id),
+        )
+        if cur.rowcount == 0:
+            return None
+        conn.commit()
+    finally:
+        conn.close()
+    return get_plan(plan_id)
+
+
+def update_task_fields(plan_id: int, task_id: int, payload: dict) -> dict | None:
+    """编辑任务字段（标题/事项/阶段/工时/验收项/资源起点），并重算未同步任务的技能标签。"""
+    conn = get_conn()
+    try:
+        ensure_learning_tables(conn)
+        row = conn.execute(
+            "SELECT t.*, p.student_id FROM learning_tasks t JOIN learning_plans p ON p.id = t.plan_id"
+            " WHERE t.id = ? AND t.plan_id = ?",
+            (task_id, plan_id),
+        ).fetchone()
+        if row is None:
+            return None
+        profile_row = conn.execute(
+            "SELECT profile_json FROM students WHERE id = ?", (row["student_id"],)
+        ).fetchone()
+        profile_json = (profile_row["profile_json"] if profile_row else "") or "{}"
+        fields: dict = {}
+        for key in ("阶段", "事项", "title", "预计投入", "验收标准", "资源起点"):
+            if payload.get(key) is not None:
+                val = str(payload[key]).strip()
+                if key == "事项" and not val:
+                    raise ValueError("任务事项不能为空")
+                fields[key] = val
+        if payload.get("estimated_hours") is not None:
+            try:
+                fields["estimated_hours"] = max(0.0, float(payload["estimated_hours"]))
+            except (TypeError, ValueError):
+                raise ValueError("预计小时数格式不正确")
+        if payload.get("estimated_weeks") is not None:
+            try:
+                fields["estimated_weeks"] = max(0.0, float(payload["estimated_weeks"]))
+            except (TypeError, ValueError):
+                raise ValueError("预计周数格式不正确")
+        if payload.get("验收项") is not None:
+            items = [str(x).strip() for x in payload["验收项"] if str(x).strip()]
+            fields["acceptance_items"] = json.dumps(items, ensure_ascii=False)
+            fields["验收标准"] = "；".join(items)
+        if ("estimated_hours" in fields or "estimated_weeks" in fields) and "预计投入" not in fields:
+            hours = fields.get("estimated_hours", float(row["estimated_hours"] or 0))
+            weeks = fields.get("estimated_weeks", float(row["estimated_weeks"] or 0))
+            fields["预计投入"] = _format_cost(hours, weeks)
+        if not fields:
+            raise ValueError("未提供要修改的任务字段")
+        # 未同步任务：按最新内容重算技能标签；已同步任务保留原技能标签，避免破坏画像依据
+        if not row["synced_at"]:
+            title = fields.get("title", row["title"] or "") or derive_task_title(fields.get("事项", row["事项"] or ""))
+            acceptance = fields.get("验收标准", row["验收标准"] or "")
+            tags = skill_tags_for_text(
+                profile_json,
+                fields.get("事项", row["事项"] or ""),
+                title,
+                acceptance,
+                fields.get("资源起点", row["资源起点"] or ""),
+            )
+            fields["skill_tags"] = json.dumps(tags, ensure_ascii=False)
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        conn.execute(
+            f"UPDATE learning_tasks SET {sets} WHERE id = ? AND plan_id = ?",
+            (*fields.values(), task_id, plan_id),
+        )
+        conn.execute(
+            "UPDATE learning_plans SET updated_at = datetime('now', 'localtime') WHERE id = ?",
+            (plan_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_plan(plan_id)
+
+
 def sync_task_to_profile(task_id: int, plan_id: int | None = None) -> dict:
     """任务完成事实同步学生画像（D5）：确认式确定性增量更新，无 LLM。
 
-    - 先存档旧画像（profile_history → 成长序列自动出现版本事件）
-    - 专业技能追加"技能名：计划确认掌握（任务《X》验收完成）"——依据=任务验收记录
+    - 只有真正新增技能时才存档旧画像（避免技能已存在时产生重复历史）
+    - 专业技能追加"技能名：计划确认掌握"——依据=任务验收记录
     - 完整度确定性重算（compute_completeness 纯函数）；五维/竞争力不自动改
     - 口径：同步不可逆（事实已发生），取消勾选不回滚画像
     - plan_id 非空时校验任务确实属于该计划（API 路径防跨计划越权）
@@ -591,8 +749,9 @@ def sync_task_to_profile(task_id: int, plan_id: int | None = None) -> dict:
     try:
         ensure_learning_tables(conn)
         sql = (
-            "SELECT t.id, t.事项, t.skill_tags, t.status, t.synced_at, p.student_id "
-            "FROM learning_tasks t JOIN learning_plans p ON p.id = t.plan_id WHERE t.id = ?"
+            "SELECT t.id, t.事项, t.skill_tags, t.status, t.synced_at, p.student_id, p.id AS plan_id,"
+            " p.title AS plan_title FROM learning_tasks t JOIN learning_plans p ON p.id = t.plan_id"
+            " WHERE t.id = ?"
         )
         params: list = [task_id]
         if plan_id is not None:
@@ -616,24 +775,32 @@ def sync_task_to_profile(task_id: int, plan_id: int | None = None) -> dict:
         if srow is None:
             raise ValueError(f"学生画像不存在：{student_id}")
         profile = json.loads(srow["profile_json"])
-        # 旧画像先存档（同步前状态）
-        archive_profile(student_id, srow["profile_json"], srow["completeness"], srow["competitiveness"])
         skills: list[str] = list(profile.get("专业技能") or [])
         evidence: list[str] = list(profile.get("画像依据") or [])
         added = []
         for sk in tags:
             if any(s.split("：", 1)[0] == sk for s in skills):
                 continue  # 画像已有该技能，仅标记任务已同步
-            # 技能行只保留标准格式，任务验收依据单列到画像依据，避免长文本挤占技能标签
             skills.append(f"{sk}：计划确认掌握")
             added.append(sk)
         completeness = srow["completeness"]
         if added:
+            # 旧画像先存档（同步前状态），并记录来源，便于区分重传与计划同步
+            archive_profile(
+                student_id, srow["profile_json"], srow["completeness"], srow["competitiveness"],
+                source="plan_sync", plan_id=int(trow["plan_id"] or 0),
+            )
             # 同一任务的验收依据合并为一条，并截断过长任务标题，避免画像依据被重复长文本刷屏
             raw_title = str(trow["事项"] or "").strip()
             short_title = raw_title if len(raw_title) <= 28 else raw_title[:28] + "…"
+            raw_plan = str(trow["plan_title"] or "").strip()
+            short_plan = raw_plan if len(raw_plan) <= 24 else raw_plan[:24] + "…"
+            prefix = (
+                f"成长计划《{short_plan}》任务《{short_title}》"
+                if short_plan else f"成长计划任务《{short_title}》"
+            )
             evidence.append(
-                f"成长计划任务《{short_title}》验收完成，确认掌握技能：{'、'.join(added)}"
+                f"{prefix}验收完成，确认掌握技能：{'、'.join(added)}"
             )
             profile["专业技能"] = skills
             profile["画像依据"] = evidence
@@ -659,7 +826,7 @@ def sync_task_to_profile(task_id: int, plan_id: int | None = None) -> dict:
         "student_id": student_id,
         "synced_skills": added,
         "skipped_existing": [sk for sk in json.loads(trow["skill_tags"] or "[]") if sk not in added],
-        "提示": "画像已更新，下次匹配将反映新技能",
+        "提示": "画像已更新，下次匹配将反映新技能" if added else "画像中已包含这些技能，未重复写入",
     }
 
 
@@ -694,6 +861,36 @@ def delete_task(plan_id: int, task_id: int) -> dict | None:
     try:
         ensure_learning_tables(conn)
         conn.execute("DELETE FROM learning_tasks WHERE id = ? AND plan_id = ?", (task_id, plan_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return get_plan(plan_id)
+
+
+def reactivate_plan(plan_id: int) -> dict | None:
+    """把旧计划恢复为当前计划：同岗位原当前计划自动转为旧计划，画像不回滚。"""
+    conn = get_conn()
+    try:
+        ensure_learning_tables(conn)
+        row = conn.execute(
+            "SELECT id, student_id, job_code, status FROM learning_plans WHERE id = ?",
+            (plan_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        if row["status"] == "active":
+            return get_plan(plan_id)
+        conn.execute(
+            "UPDATE learning_plans SET status = 'archived',"
+            " archived_at = datetime('now', 'localtime'), updated_at = datetime('now', 'localtime')"
+            " WHERE student_id = ? AND COALESCE(job_code, '') = ? AND status = 'active' AND id != ?",
+            (row["student_id"], row["job_code"] or "", plan_id),
+        )
+        conn.execute(
+            "UPDATE learning_plans SET status = 'active', archived_at = '',"
+            " updated_at = datetime('now', 'localtime') WHERE id = ?",
+            (plan_id,),
+        )
         conn.commit()
     finally:
         conn.close()
@@ -751,15 +948,23 @@ def delete_plan(plan_id: int) -> int:
 # ---------- 画像版本化（re-upload 存档）与成长序列 ----------
 
 
-def archive_profile(student_id: int, profile_json: str, completeness, competitiveness) -> int:
-    """re-upload 前存档旧画像。"""
+def archive_profile(
+    student_id: int,
+    profile_json: str,
+    completeness,
+    competitiveness,
+    source: str = "",
+    plan_id: int = 0,
+) -> int:
+    """画像更新前存档旧画像（source 区分重传/计划同步，plan_id 关联来源计划）。"""
     conn = get_conn()
     try:
         ensure_learning_tables(conn)
         cur = conn.execute(
-            "INSERT INTO profile_history (student_id, profile_json, completeness, competitiveness) "
-            "VALUES (?, ?, ?, ?)",
-            (student_id, profile_json, completeness, competitiveness),
+            "INSERT INTO profile_history"
+            " (student_id, profile_json, completeness, competitiveness, source, plan_id) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (student_id, profile_json, completeness, competitiveness, source or "", int(plan_id or 0)),
         )
         conn.commit()
         return int(cur.lastrowid)

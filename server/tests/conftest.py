@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS students (
     completeness REAL,
     competitiveness REAL,
     user_id INTEGER DEFAULT NULL,
+    remark TEXT DEFAULT '',
     created_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
 CREATE TABLE IF NOT EXISTS reports (

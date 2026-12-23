@@ -15,16 +15,16 @@
   --el-color-primary-light-9: #ebecee;
   --el-color-primary-dark-2: #191c20;
 
-  /* ---- 文字三级（EP 标准） ---- */
+  /* ---- 文字三级（对比度校验：主 15.8 / 次 7.1 / 辅 5.0） ---- */
   --el-text-color-primary: #1f2329;
   --el-text-color-regular: #4e5969;
-  --el-text-color-secondary: #86909c;
+  --el-text-color-secondary: #667085;
   --el-text-color-placeholder: #b0b6bf;
 
   /* ---- 旧变量名重定义（兼容历史引用，值已转为深色） ---- */
   --warm-text: #1f2329;
   --warm-text-secondary: #4e5969;
-  --warm-text-muted: #86909c;
+  --warm-text-muted: #667085;
   --warm-accent: #1f2329;
 
   /* ---- 表面 token：白卡 + 浅灰边 + 极淡阴影 ---- */
@@ -49,7 +49,21 @@
 body {
   color: var(--warm-text);
   font-family: var(--el-font-family);
+  font-size: 14px;
+  line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+}
+
+/* ---------------- 标题层级（页面标题 18 / 小节标题 15） ---------------- */
+.card-title {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.sec-title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
 }
 
 /* ---------------- 卡片：默认扁平（D2 单容器内的卡无独立视觉边界） ---------------- */
@@ -89,6 +103,10 @@ body {
   --el-table-text-color: #303338;
   border-radius: 10px;
   overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+.el-table--small {
+  font-size: 13px;
 }
 .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
   background: #fafbfc;
@@ -187,7 +205,7 @@ body {
 /* ---------------- 步骤条未激活标题 ---------------- */
 .el-step__title.is-wait,
 .el-step__description.is-wait {
-  color: #86909c;
+  color: #667085;
 }
 
 /* ---------------- 空状态 ---------------- */

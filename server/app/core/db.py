@@ -278,6 +278,8 @@ CREATE TABLE IF NOT EXISTS learning_plans (
     title TEXT DEFAULT '',
     weekly_hours INTEGER DEFAULT 0,
     status TEXT DEFAULT 'active',
+    based_on_profile_at TEXT DEFAULT '',
+    archived_at TEXT DEFAULT '',
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
@@ -307,6 +309,8 @@ CREATE TABLE IF NOT EXISTS profile_history (
     profile_json TEXT NOT NULL,
     completeness REAL,
     competitiveness REAL,
+    source TEXT DEFAULT '',
+    plan_id INTEGER DEFAULT 0,
     archived_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_ph_student ON profile_history(student_id);
@@ -329,6 +333,16 @@ def ensure_learning_tables(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE learning_tasks ADD COLUMN estimated_weeks REAL DEFAULT 0")
     if "acceptance_items" not in cols:
         conn.execute("ALTER TABLE learning_tasks ADD COLUMN acceptance_items TEXT DEFAULT ''")
+    plan_cols = {r[1] for r in conn.execute("PRAGMA table_info(learning_plans)")}
+    if "based_on_profile_at" not in plan_cols:
+        conn.execute("ALTER TABLE learning_plans ADD COLUMN based_on_profile_at TEXT DEFAULT ''")
+    if "archived_at" not in plan_cols:
+        conn.execute("ALTER TABLE learning_plans ADD COLUMN archived_at TEXT DEFAULT ''")
+    history_cols = {r[1] for r in conn.execute("PRAGMA table_info(profile_history)")}
+    if "source" not in history_cols:
+        conn.execute("ALTER TABLE profile_history ADD COLUMN source TEXT DEFAULT ''")
+    if "plan_id" not in history_cols:
+        conn.execute("ALTER TABLE profile_history ADD COLUMN plan_id INTEGER DEFAULT 0")
 
 
 # Agent 会话持久化（前端形态改造批次 2）：循环状态机可跨请求恢复

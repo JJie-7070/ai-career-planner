@@ -24,10 +24,7 @@
         >结束并评估</el-button>
       </div>
     </div>
-
-    <div class="privacy-line">
-      实时语音由第三方语音服务实时识别与合成，音频不保存；仅保存文字回答与评估结果。
-    </div>
+    <div class="call-privacy">语音仅用于实时识别与播报，不保存录音文件；作答文字用于生成评估。</div>
 
     <el-alert
       v-if="reconnecting"
@@ -205,7 +202,6 @@
           :disabled="phase === 'finished' || phase === 'evaluating'"
           @click="textPanelOpen = !textPanelOpen"
         >{{ textPanelOpen ? '收起打字输入' : '改用文字回答' }}</el-button>
-        <span v-if="!textPanelOpen" class="dock-hint">光靠说话就能完成，想打字或麦克风不可用时再展开</span>
       </div>
       <div v-if="textPanelOpen" class="dock-input">
         <el-input
@@ -342,7 +338,7 @@ const stateText = computed(() => {
 const dockHint = computed(() => {
   if (call.phase.value === 'finished') return '面试已结束'
   if (call.phase.value === 'evaluating') return '评估生成中，请勿关闭页面'
-  if (call.phase.value === 'awaiting_finish') return '点击下方「生成面试评估」获取四维评分与逐题参考答法'
+  if (call.phase.value === 'awaiting_finish') return '点击下方「生成面试评估」获取评分与逐题参考答法'
   if (call.phase.value === 'awaiting_next') return '可重试生成下一题，或改用文字/录音模式'
   if (call.muted.value) return '已静音，点击「取消静音」后继续语音作答'
   switch (call.uiPhase.value) {
@@ -394,7 +390,7 @@ const skipQuestion = async () => {
   if (!(call.phase.value === 'listening' || call.phase.value === 'speaking')) return
   try {
     await ElMessageBox.confirm(
-      '标记本题不会后将进入下一题，评估时按未作答处理（该维度依据不足不计分）。确定跳过？',
+      '标记本题不会后将进入下一题，评估时按未作答处理（这一项缺少回答依据，不计分）。确定跳过？',
       '标记不会',
       { type: 'warning', confirmButtonText: '确定跳过', cancelButtonText: '继续作答' }
     )
@@ -413,7 +409,7 @@ const finishNow = async () => {
   if (call.phase.value !== 'awaiting_finish') {
     try {
       await ElMessageBox.confirm(
-        `当前已完成 ${call.answered.value}/${call.total.value} 题，结束后将按已作答内容生成评估，未作答/标记不会的题目按依据不足处理。确定结束并评估？`,
+        `当前已完成 ${call.answered.value}/${call.total.value} 题，结束后将按已作答内容生成评估，未作答/标记不会的题目按缺少回答依据处理。确定结束并评估？`,
         '结束并评估',
         { type: 'info', confirmButtonText: '结束并评估', cancelButtonText: '继续作答' }
       )
@@ -456,7 +452,6 @@ onMounted(() => {
 .job-name { font-weight: 600; }
 .progress-text { font-size: 13px; color: var(--warm-text-muted); }
 .timer { font-size: 13px; color: var(--warm-text-secondary); font-variant-numeric: tabular-nums; }
-.privacy-line { font-size: 12px; color: var(--warm-text-muted); line-height: 1.7; }
 .call-alert :deep(.el-alert__content) { line-height: 1.7; }
 .alert-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 
@@ -497,7 +492,7 @@ onMounted(() => {
 .user-bubble { background: #ecf3ff; }
 .user-text { white-space: pre-wrap; }
 .user-meta { display: flex; justify-content: flex-end; margin-top: 4px; min-height: 4px; }
-.saved-text { font-size: 11.5px; color: var(--warm-text-muted); }
+.saved-text { font-size: 12px; color: var(--warm-text-muted); }
 .partial .user-text { color: var(--warm-text-secondary); }
 .listening-hint { color: var(--warm-text-muted); font-size: 13px; }
 .thinking-bubble { display: flex; align-items: center; gap: 8px; color: var(--warm-text-secondary); font-size: 13px; }
@@ -519,7 +514,7 @@ onMounted(() => {
 .fb-title { font-size: 12px; color: var(--warm-text-muted); margin-bottom: 4px; }
 .fb-comment { color: var(--warm-text); margin-bottom: 4px; }
 .fb-line { display: flex; gap: 6px; align-items: baseline; }
-.fb-tag { flex-shrink: 0; font-size: 11px; padding: 1px 6px; border-radius: 999px; background: #eef2f7; color: var(--warm-text-muted); }
+.fb-tag { flex-shrink: 0; font-size: 12px; padding: 1px 6px; border-radius: 999px; background: #eef2f7; color: var(--warm-text-muted); }
 .fb-tag.hit { background: #e9f4ec; color: #3f9d5c; }
 .fb-tag.miss { background: #fdf3e6; color: #b7791f; }
 .fb-tag.tip { background: #eef2ff; color: #4b5cc4; }
@@ -529,13 +524,14 @@ onMounted(() => {
 }
 .finish-text { font-size: 13.5px; color: var(--warm-text-secondary); }
 
+.call-privacy { font-size: 12px; color: var(--warm-text-muted); margin: 0 0 8px; line-height: 1.6; }
 .call-dock { display: flex; flex-direction: column; gap: 8px; }
 .dock-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 22px; }
 .state-pill { font-size: 12px; padding: 2px 10px; border-radius: 999px; background: #eef2f7; color: var(--warm-text-secondary); }
 .state-pill.listening { background: #e9f4ec; color: #3f9d5c; }
 .state-pill.speaking { background: #eef2ff; color: #4b5cc4; }
 .state-pill.thinking { background: #fdf3e6; color: #b7791f; }
-.state-pill.muted { background: #f3f4f6; color: #909399; }
+.state-pill.muted { background: #f3f4f6; color: #667085; }
 .level-meter { width: 84px; height: 4px; background: #eef0f2; border-radius: 999px; overflow: hidden; }
 .level-meter span { display: block; height: 100%; background: #67c23a; transition: width 0.12s linear; }
 .dock-hint { font-size: 12px; color: var(--warm-text-muted); line-height: 1.6; }

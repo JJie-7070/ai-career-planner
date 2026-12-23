@@ -106,19 +106,6 @@ def export_docx(report: CareerReport, created_at: str = "", company_fullname: st
         doc.add_paragraph(f"评估周期：{report.评估与调整.评估周期}")
     _bullets(doc, report.评估与调整.指标)
 
-    # 六、成长资源包（一期A：可执行内容优先于引用）
-    doc.add_heading("六、成长资源包", level=1)
-    pack = report.成长资源包
-    if pack.推荐:
-        for item in pack.推荐:
-            anchor = f"（锚定：{'、'.join(item.锚定短板)}）" if item.锚定短板 else ""
-            doc.add_paragraph(f"{item.文档名}（{item.方向}）{anchor}")
-            doc.add_paragraph(f"推荐理由：{item.推荐理由}", style="List Bullet")
-            if item.摘录:
-                doc.add_paragraph(f"内容摘录：{item.摘录}", style="List Bullet")
-    else:
-        doc.add_paragraph("暂无推荐资源（知识库资料尚未嵌入）")
-
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()

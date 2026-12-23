@@ -16,7 +16,6 @@
           <el-button plain @click="$emit('retry')">再面一次</el-button>
           <el-button link type="primary" @click="$emit('go-plan')">去成长计划查看</el-button>
         </div>
-        <div class="plan-hint">「加入成长计划」会先列出本次薄弱技能供确认，确认后按默认每周 10 小时生成计划（可在成长计划页调整）。</div>
       </div>
     </div>
 
@@ -29,7 +28,7 @@
       class="eval-warning"
     />
 
-    <h4 class="sec-title">四维评估（附回答原文依据）</h4>
+    <h4 class="sec-title">四方面评估（附回答原文依据）</h4>
     <div v-for="d in session.evaluation.dimensions || []" :key="d.dimension" class="dim-card">
       <div class="dim-head">
         <span class="dim-name">{{ d.dimension }}</span>
@@ -48,8 +47,8 @@
         <span class="quote-text">「{{ d.evidence_quote }}」</span>
       </div>
       <div v-else class="dim-evidence missing">
-        <el-tag size="small" type="danger" effect="plain">依据不足</el-tag>
-        <span class="quote-text">未能在有效作答原文中找到引用，该维度按 0 分处理</span>
+        <el-tag size="small" type="danger" effect="plain">缺少回答依据</el-tag>
+        <span class="quote-text">没有在回答原文中找到对应内容，这一项按 0 分计</span>
       </div>
     </div>
 
@@ -81,7 +80,7 @@
         <el-empty v-if="!(session.evaluation.weaknesses || []).length" description="暂无" :image-size="40" />
       </el-col>
       <el-col :xs="24" :md="12">
-        <h4 class="sec-title">薄弱技能（生成成长计划时可直接加入）</h4>
+        <h4 class="sec-title">薄弱技能</h4>
         <div class="tags">
           <el-tag v-for="s in session.evaluation.weak_skills || []" :key="s" type="warning" effect="plain">{{ s }}</el-tag>
           <el-tag
@@ -119,7 +118,7 @@
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="四维得分" min-width="210">
+        <el-table-column label="四方面得分" min-width="210">
           <template #default="{ row }">
             <span v-for="dim in DIMENSIONS" :key="dim" class="dim-chip">
               {{ dim.slice(0, 2) }} {{ row.dimension_scores?.[dim] ?? '-' }}
@@ -207,18 +206,17 @@ defineEmits(['add-plan', 'export', 'retry', 'go-plan'])
 .eval-job { font-weight: 600; color: var(--warm-text); margin-bottom: 4px; }
 .eval-summary { font-size: 13px; color: var(--warm-text-secondary); line-height: 1.8; margin-bottom: 8px; white-space: pre-wrap; }
 .eval-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.plan-hint { font-size: 12px; color: var(--warm-text-muted); line-height: 1.7; margin-top: 6px; }
 .eval-warning { margin-bottom: 8px; }
 .dim-card { border: 1px solid var(--glass-border, #e5e7eb); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
 .dim-head { display: flex; align-items: center; gap: 10px; }
 .dim-name { width: 84px; font-size: 13px; color: var(--warm-text); font-weight: 500; flex-shrink: 0; }
 .dim-bar { flex: 1; }
 .dim-score { width: 46px; text-align: right; font-weight: 600; font-size: 13px; }
-.dim-comment { font-size: 12.5px; color: var(--warm-text-secondary); line-height: 1.7; margin-top: 6px; }
-.dim-evidence { display: flex; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 12.5px; color: var(--warm-text-muted); }
+.dim-comment { font-size: 13px; color: var(--warm-text-secondary); line-height: 1.7; margin-top: 6px; }
+.dim-evidence { display: flex; align-items: baseline; gap: 8px; margin-top: 6px; font-size: 13px; color: var(--warm-text-muted); }
 .quote-text { color: var(--warm-text-secondary); }
 .dim-evidence.missing .quote-text { color: #c2554f; }
-.rubric-box { background: #f7f8fa; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: var(--warm-text-secondary); line-height: 1.8; }
+.rubric-box { background: #f7f8fa; border-radius: 8px; padding: 10px 12px; font-size: 13px; color: var(--warm-text-secondary); line-height: 1.8; }
 .rubric-rule { color: var(--warm-text); margin-bottom: 4px; }
 .rubric-row { display: flex; gap: 8px; }
 .rubric-name { width: 84px; flex-shrink: 0; color: var(--warm-text); }
@@ -226,14 +224,14 @@ defineEmits(['add-plan', 'export', 'retry', 'go-plan'])
 .eval-grid { margin-top: 4px; }
 .plain-list { margin: 0; padding-left: 18px; color: var(--warm-text-secondary); font-size: 13px; line-height: 1.9; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
-.delta { margin-left: 4px; font-size: 11px; }
+.delta { margin-left: 4px; font-size: 12px; }
 .delta.up { color: #3f9d5c; }
 .delta.down { color: #c2554f; }
 .dim-chip { display: inline-block; margin-right: 8px; font-size: 12px; color: var(--warm-text-secondary); white-space: nowrap; }
 .review-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .review-focus, .review-duration { font-size: 12px; color: var(--warm-text-muted); }
 .review-q { font-weight: 500; color: var(--warm-text); margin-bottom: 6px; line-height: 1.7; }
-.review-a { font-size: 13px; color: var(--warm-text-secondary); line-height: 1.8; white-space: pre-wrap; }
+.review-a { font-size: 14px; color: var(--warm-text-secondary); line-height: 1.8; white-space: pre-wrap; }
 .review-label { color: var(--warm-text-muted); }
 .voice-metrics { font-size: 12px; color: var(--warm-text-muted); margin-top: 6px; }
 .review-block { margin-top: 10px; padding: 8px 10px; background: #f8f9fb; border-radius: 8px; font-size: 13px; color: var(--warm-text-secondary); line-height: 1.8; }

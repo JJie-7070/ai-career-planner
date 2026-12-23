@@ -158,7 +158,7 @@ class TestMergeReasons:
         assert pack.推荐 == [] and pack.过滤留痕 == []
 
 
-# ---------- completeness 新规则 ----------
+# ---------- completeness 新规则（资源包已并入成长计划，不再检查报告资源章节） ----------
 
 
 class TestCompletenessRule:
@@ -166,12 +166,11 @@ class TestCompletenessRule:
         result = check_completeness(_sample_report())
         assert result["complete"], result["缺失项"]
 
-    def test_candidates_without_recommendations_flagged(self):
+    def test_legacy_pack_field_no_longer_affects_completeness(self):
         r = _sample_report()
         r.成长资源包 = GrowthResourcePack(候选数=3, 推荐=[])
         result = check_completeness(r)
-        assert not result["complete"]
-        assert any("成长资源包" in i for i in result["缺失项"])
+        assert result["complete"], result["缺失项"]
 
     def test_candidates_with_recommendations_pass(self):
         r = _sample_report()
@@ -180,27 +179,26 @@ class TestCompletenessRule:
         assert result["complete"], result["缺失项"]
 
 
-# ---------- docx 导出新节 ----------
+# ---------- docx 导出不再包含成长资源包章节 ----------
 
 
 class TestExportDocx:
-    def test_resource_pack_section_in_docx(self):
+    def test_resource_pack_section_removed_from_docx(self):
         report = _sample_report()
         report.成长资源包 = kbres.build_resource_candidates(_sample_match(), {})
         data = export_docx(report, created_at="2026-11-28 10:00:00")
         text = "\n".join(p.text for p in Document(io.BytesIO(data)).paragraphs)
-        assert "六、成长资源包" in text
+        assert "五、评估与调整" in text
+        assert "六、成长资源包" not in text
         assert "引用来源" not in text
-        assert "后端开发方向能力要求与成长路径" in text
-        assert "推荐理由" in text
 
-    def test_empty_pack_placeholder(self):
+    def test_empty_pack_no_placeholder(self):
         report = _sample_report()
         report.成长资源包 = GrowthResourcePack()
         data = export_docx(report, created_at="2026-11-28 10:00:00")
         text = "\n".join(p.text for p in Document(io.BytesIO(data)).paragraphs)
-        assert "六、成长资源包" in text
-        assert "暂无推荐资源" in text
+        assert "六、成长资源包" not in text
+        assert "暂无推荐资源" not in text
 
 
 # ---------- 旧格式兼容 ----------

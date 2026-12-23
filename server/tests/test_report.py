@@ -10,7 +10,13 @@ from docx import Document
 
 from server.app.models.report import CareerReport, DimensionNote
 from server.app.services.docx_export import export_docx
-from server.app.services.report import _ground_action_basis, build_match_analysis, check_completeness
+from server.app.services.report import (
+    _ground_action_basis,
+    build_match_analysis,
+    check_completeness,
+    delete_report,
+    skill_hit_summary,
+)
 
 
 def _sample_match() -> dict:
@@ -93,6 +99,53 @@ def test_analysis_skill_summary_and_longtail():
     assert any("微服务" in n and "AI 辅助识别" in n for n in ma.技能匹配.长尾归一)
     assert any("Dubbo" in n and "暂未匹配到标准技能" in n for n in ma.技能匹配.长尾归一)
     assert not any("未归一" in n or "诚实拒绝" in n or "unresolved" in n for n in ma.技能匹配.长尾归一)
+
+
+def test_skill_hit_summary_uses_requirement_groups():
+    skill = {
+        "requirement_groups": [
+            {"类型": "任一", "技能": ["Java", "Python", "Go"]},
+            {"类型": "全部", "技能": ["MySQL"]},
+        ],
+        "matched_skills": ["Java"],
+        "required_skills": ["Java", "Python", "Go", "MySQL"],
+    }
+    assert skill_hit_summary(skill) == "已掌握岗位要求技能 1/2 项（含任一满足组）"
+    # 无分组数据时回退到扁平技能数
+    assert skill_hit_summary({"required_skills": ["A", "B"], "matched_skills": ["A"]}) == "已掌握岗位要求技能 1/2 项"
+    assert skill_hit_summary({"required_skills": []}) is None
+
+
+def test_delete_report_cascades_versions():
+    from server.app.core.db import get_conn
+    from server.app.services.report import ensure_report_table, ensure_report_versions_table
+
+    conn = get_conn()
+    try:
+        ensure_report_table(conn)
+        ensure_report_versions_table(conn)
+        cur = conn.execute(
+            "INSERT INTO reports (student_id, job_code, title, content_json, completeness_json)"
+            " VALUES (1, 'J1', 't', '{}', '{}')"
+        )
+        rid = cur.lastrowid
+        conn.execute(
+            "INSERT INTO report_versions (report_id, title, content_json, completeness_json, source)"
+            " VALUES (?, 't', '{}', '{}', 'snapshot')",
+            (rid,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert delete_report(rid) is True
+    assert delete_report(rid) is False
+    conn = get_conn()
+    try:
+        assert conn.execute("SELECT 1 FROM reports WHERE id = ?", (rid,)).fetchone() is None
+        assert conn.execute("SELECT 1 FROM report_versions WHERE report_id = ?", (rid,)).fetchone() is None
+    finally:
+        conn.close()
 
 
 def test_analysis_no_empty_strengths_or_gaps():

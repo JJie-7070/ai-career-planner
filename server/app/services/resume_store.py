@@ -206,6 +206,40 @@ def get_resume_document(doc_id: int) -> dict | None:
     return data
 
 
+def update_suggestion_state(doc_id: int, index: int, status: str) -> dict | None:
+    """记录待确认建议的处理状态（accepted / ignored），持久化在 diff_json。"""
+    from datetime import datetime
+
+    conn = get_conn()
+    try:
+        ensure_resume_tables(conn)
+        row = conn.execute(
+            "SELECT diff_json FROM resume_documents WHERE id = ?", (int(doc_id),)
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            diff = json.loads(row["diff_json"] or "{}")
+        except ValueError:
+            diff = {}
+        states = diff.get("suggestion_states")
+        if not isinstance(states, dict):
+            states = {}
+        states[str(int(index))] = {
+            "status": status,
+            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        diff["suggestion_states"] = states
+        conn.execute(
+            "UPDATE resume_documents SET diff_json = ? WHERE id = ?",
+            (json.dumps(diff, ensure_ascii=False), int(doc_id)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_resume_document(doc_id)
+
+
 def delete_resume_by_student(student_id: int) -> None:
     """删除学生时级联清理简历两张表与该学生全部简历文件。"""
     conn = get_conn()

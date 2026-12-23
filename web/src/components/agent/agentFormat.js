@@ -12,11 +12,11 @@ export const TOOL_LABELS = {
   get_plan_status: '查询计划进度',
   get_plan_tasks: '查询计划任务',
   get_direction_top: '方向推荐',
-  get_match_detail: '查询匹配证据',
+  get_match_detail: '查询得分依据',
   get_interview_summary: '查询面试评估',
   run_match: '人岗匹配',
   create_report: '生成生涯报告',
-  sync_profile_from_task: '同步技能到画像',
+  sync_profile_from_task: '技能记入画像',
   optimize_resume: '简历优化',
   start_mock_interview: '模拟面试',
   navigate: '页面跳转',
@@ -36,6 +36,15 @@ export const ROUTE_LABELS = {
 export const routeLabel = (path) => ROUTE_LABELS[String(path || '').split('?')[0]] || '目标页面'
 export const toolLabel = (tool) => TOOL_LABELS[tool] || '处理请求'
 export const confirmName = (tool) => toolLabel(tool)
+
+// 确认卡面向用户的业务描述：不展示后端工具描述中的内部术语与统一消耗提示
+export const CONFIRM_DESCS = {
+  create_report: '生成一份生涯报告（约 1 分钟，将消耗一次 AI 生成）',
+  optimize_resume: '按所选岗位与模板改写简历并生成新文件（将消耗一次 AI 生成）',
+  start_mock_interview: '创建一场模拟面试并进入面试页',
+  sync_profile_from_task: '把任务技能记入画像（不调用 AI）',
+}
+export const confirmDesc = (tool) => CONFIRM_DESCS[tool] || '确认执行该操作'
 
 // 确认卡只展示用户能理解的业务参数，隐藏内部编号/编码（岗位用提问内容与描述表达）
 export const formatArgs = (args) => {
@@ -71,7 +80,7 @@ export const cleanCode = (t) =>
     .replace(/interview_session\s*#?\d*/gi, '模拟面试')
     .replace(/report\s*#\d+/gi, '生涯报告')
     .replace(/get_match_history/g, '匹配历史')
-    .replace(/get_match_detail/g, '匹配证据')
+    .replace(/get_match_detail/g, '得分依据')
     .replace(/get_student_summary/g, '画像摘要')
     .replace(/get_direction_top/g, '方向推荐')
     .replace(/get_report_status/g, '报告状态')
@@ -86,6 +95,10 @@ export const cleanCode = (t) =>
     .replace(/岗位池/g, '可推荐岗位')
     .replace(/矩阵推荐/g, '方向推荐')
     .replace(/中性分/g, '居中水平')
+    .replace(/证据链/g, '得分依据')
+    .replace(/四维/g, '四方面')
+    .replace(/同步技能到画像/g, '技能记入画像')
+    .replace(/点亮/g, '掌握')
 
 // Markdown 渲染：表格/加粗/链接 → 真实元素；站内链接参数中的岗位编码先遮蔽
 // 避免 cleanCode 破坏 href；输出经 DOMPurify 净化（marked 新版无内置 sanitize）

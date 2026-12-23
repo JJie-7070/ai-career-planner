@@ -5,11 +5,11 @@
         <div class="card-head">
           <span class="card-title">成长计划</span>
           <div class="head-right">
-            <span class="header-note">补齐短板 → 同步画像 → 复测成长</span>
             <el-select
+              v-if="students.length > 1"
               v-model="studentId"
               filterable
-              placeholder="选择学生"
+              placeholder="切换画像"
               size="small"
               class="student-pick"
               @change="onStudentChange"
@@ -18,9 +18,10 @@
                 v-for="s in students"
                 :key="s.student_id"
                 :value="s.student_id"
-                :label="`${s.name || '学生 ' + s.student_id}（${s.专业 || '专业未填'}）`"
+                :label="profileLabel(s)"
               />
             </el-select>
+            <span v-else class="profile-static">{{ profileLabel(students[0]) }}</span>
           </div>
         </div>
       </template>
@@ -37,6 +38,16 @@
           评估周期 2 周 ｜ 指标：方向匹配分 · 技能命中数 · 画像完整度
           <template v-if="staleDays">｜ 距上次画像更新 {{ staleDays }} 天</template>
         </div>
+
+        <!-- 画像更新后提示：不自动生成新计划，由用户决定保留或重新生成 -->
+        <el-alert v-if="stalePlan" type="warning" :closable="false" class="reminder">
+          <template #title>
+            画像已更新，当前计划是基于旧画像生成的。你可以保留当前计划，或基于新画像重新生成。
+          </template>
+          <div class="reminder-actions">
+            <el-button size="small" type="primary" plain @click="regenerateFromStale">基于新画像重新生成</el-button>
+          </div>
+        </el-alert>
 
         <!-- 被动评估提醒（不做监督打卡：人来了才看到） -->
         <el-alert v-if="staleReminder" type="warning" :closable="false" class="reminder">
@@ -75,9 +86,6 @@
                 <el-button type="primary" :loading="creating" @click="createPlan">生成计划</el-button>
               </el-form-item>
             </el-form>
-            <div class="plan-create-tip">
-              按里程碑组织，综合报告行动计划、匹配短板与面试薄弱技能生成；生成后可随时调整。
-            </div>
             <el-alert
               v-if="fromInterview"
               type="info"
@@ -92,13 +100,32 @@
         <div v-if="plans.length" class="plans-wrap">
           <section v-for="plan in plans" :key="plan.id" class="plan-block">
             <div class="plan-head">
-              <div class="plan-title">{{ formatPlanTitle(plan.title) }}</div>
+              <div class="plan-title">
+                {{ formatPlanTitle(plan.title) }}
+                <el-tag v-if="plan.status === 'archived'" size="small" type="info" effect="plain">旧计划</el-tag>
+                <el-tag v-else-if="plan.stale" size="small" type="warning" effect="plain">基于旧画像</el-tag>
+              </div>
               <span class="plan-meta">{{ plan.weekly_hours }}h/周</span>
-              <el-button size="small" type="primary" plain @click="retestPlan(plan)">去复测</el-button>
+              <el-button
+                v-if="plan.status === 'archived'"
+                size="small"
+                type="primary"
+                plain
+                @click="reactivateOldPlan(plan)"
+              >设为当前计划</el-button>
+              <el-button
+                v-if="plan.status !== 'archived'"
+                size="small"
+                type="primary"
+                plain
+                @click="retestPlan(plan)"
+              >去复测</el-button>
               <el-dropdown trigger="click" @command="(cmd) => onPlanCommand(cmd, plan)">
                 <el-button link size="small" class="more-btn">更多 ▾</el-button>
                 <template #dropdown>
                   <el-dropdown-menu>
+                    <el-dropdown-item v-if="plan.status !== 'archived'" command="editPlan">编辑计划</el-dropdown-item>
+                    <el-dropdown-item v-if="plan.status !== 'archived'" command="regenerate">重新生成计划</el-dropdown-item>
                     <el-dropdown-item command="ics">导出 .ics</el-dropdown-item>
                     <el-dropdown-item command="delete" divided>删除计划</el-dropdown-item>
                   </el-dropdown-menu>
@@ -116,8 +143,8 @@
             </div>
 
             <div v-if="pendingSyncCount(plan)" class="sync-hint-row">
-              <span>有 {{ pendingSyncCount(plan) }} 项已完成任务的技能尚未同步到画像</span>
-              <el-button link type="primary" size="small" @click="focusPendingSync(plan)">去同步</el-button>
+              <span>有 {{ pendingSyncCount(plan) }} 项已完成任务的技能还没记入画像</span>
+              <el-button link type="primary" size="small" @click="focusPendingSync(plan)">去记入</el-button>
             </div>
 
             <!-- 非当前计划：单行摘要入口 -->
@@ -149,6 +176,9 @@
               <div v-if="!activeTasks.length" class="stage-empty">
                 {{ activeStage === DONE_TAB ? '还没有已完成任务' : '该阶段暂无待完成任务' }}
               </div>
+              <div v-if="planDetail?.status === 'archived'" class="archived-note">
+                这是旧计划，只能查看，不能修改或再记入画像。
+              </div>
 
               <div
                 v-for="task in activeTasks"
@@ -157,7 +187,11 @@
                 class="task-row"
                 :class="{ done: task.status === 'done' }"
               >
-                <el-checkbox :model-value="task.status === 'done'" @change="(v) => toggleTask(task, v)" />
+                <el-checkbox
+                  :model-value="task.status === 'done'"
+                  :disabled="planDetail?.status === 'archived'"
+                  @change="(v) => toggleTask(task, v)"
+                />
                 <div class="task-main">
                   <div class="task-line" @click="toggleTaskDetail(task)">
                     <span v-if="isNextTask(task)" class="next-badge">下一步</span>
@@ -168,16 +202,16 @@
                       :key="s"
                       class="skill-chip"
                       :class="{ lit: task.status === 'done' }"
-                    >{{ task.status === 'done' ? '已点亮' : '点亮' }}：{{ s }}</span>
+                    >{{ task.status === 'done' ? '已掌握' : '将掌握' }}：{{ s }}</span>
                     <span
                       v-if="!(task.skill_tags || []).length && task.技能同步提示"
                       class="mastered-flag"
-                    >{{ task.技能同步提示 }}</span>
-                    <span v-if="task.synced_at" class="sync-flag">已同步</span>
+                    >{{ plainSyncHint(task.技能同步提示) }}</span>
+                    <span v-if="task.synced_at" class="sync-flag">已记入</span>
                     <span
                       v-else-if="task.status === 'done' && (task.skill_tags || []).length"
                       class="pending-sync-flag"
-                    >待同步</span>
+                    >待记入</span>
                   </div>
 
                   <div v-if="expandedTaskId === task.id" class="task-detail">
@@ -189,34 +223,52 @@
                       </ul>
                     </template>
                     <div v-if="task.资源起点" class="task-res">
-                      <span class="detail-label">资源</span>{{ task.资源起点 }}
+                      <span class="detail-label">起点</span>{{ task.资源起点 }}
+                    </div>
+                    <div v-if="(task.学习资源 || []).length" class="task-resources">
+                      <div class="detail-label">学习资源</div>
+                      <div v-for="res in task.学习资源" :key="res.链接" class="resource-row">
+                        <el-tag size="small" effect="plain">{{ res.类型 }}</el-tag>
+                        <a :href="res.链接" target="_blank" rel="noopener" class="resource-link">{{ res.名称 }}</a>
+                        <span class="resource-note">{{ res.说明 }}</span>
+                      </div>
+                    </div>
+                    <div v-else class="task-res">
+                      <span class="detail-label">学习资源</span>暂无匹配渠道
                     </div>
                     <div v-if="(task.已掌握技能 || []).length" class="task-mastered">
-                      <span class="detail-label">已掌握</span>{{ task.已掌握技能.join('、') }}（已在画像中，无需重复点亮或同步）
+                      <span class="detail-label">已掌握</span>{{ task.已掌握技能.join('、') }}
                     </div>
                     <div v-if="taskDetailText(task)" class="task-foot-note">
                       预计投入：{{ task.预计投入 || taskCost(task) }}
                     </div>
                     <div class="task-detail-actions">
-                      <el-button
-                        v-if="task.status === 'done' && (task.skill_tags || []).length && !task.synced_at"
-                        type="warning"
-                        size="small"
-                        plain
-                        @click="syncProfile(task)"
-                      >同步到画像</el-button>
-                      <el-tag v-else-if="task.synced_at" size="small" type="success" effect="plain">画像已同步</el-tag>
-                      <el-button link type="danger" size="small" @click="removeTask(task)">删除任务</el-button>
+                      <template v-if="planDetail?.status !== 'archived'">
+                        <el-button
+                          v-if="task.status === 'done' && (task.skill_tags || []).length && !task.synced_at && !allTagsMastered(task)"
+                          type="warning"
+                          size="small"
+                          plain
+                          @click="syncProfile(task)"
+                        >记入画像</el-button>
+                        <el-tag v-else-if="task.synced_at" size="small" type="success" effect="plain">已记入画像</el-tag>
+                        <span v-else-if="task.status === 'done' && allTagsMastered(task)" class="mastered-flag">
+                          已掌握，画像已有
+                        </span>
+                        <el-button size="small" plain @click="openEditTask(task)">编辑任务</el-button>
+                        <el-button link type="danger" size="small" @click="removeTask(task)">删除任务</el-button>
+                      </template>
+                      <el-tag v-else-if="task.synced_at" size="small" type="success" effect="plain">已记入画像</el-tag>
                     </div>
                   </div>
                 </div>
                 <button type="button" class="task-toggle" @click="toggleTaskDetail(task)">
-                  {{ expandedTaskId === task.id ? '收起' : '详情 ›' }}
+                  {{ expandedTaskId === task.id ? '收起详情' : '查看详情' }}
                 </button>
               </div>
 
               <!-- 添加任务折叠 -->
-              <div class="task-add-wrap">
+              <div v-if="planDetail?.status !== 'archived'" class="task-add-wrap">
                 <el-button v-if="!addingTask" link type="primary" size="small" @click="addingTask = true">
                   ＋ 添加任务
                 </el-button>
@@ -243,7 +295,6 @@
         <!-- 复测入口 -->
         <div class="retest-block">
           <div class="block-title">复测与成长对比</div>
-          <div class="retest-desc">完成任务并同步画像后，重新做一次人岗匹配，即可看到同岗位分数变化。</div>
           <div class="retest-actions">
             <el-button type="primary" plain @click="goRetest()">去人岗匹配复测</el-button>
             <el-button plain @click="$router.push('/explore')">查看方向推荐</el-button>
@@ -263,6 +314,59 @@
         </div>
       </div>
     </el-card>
+
+    <el-dialog v-model="editPlanVisible" title="编辑计划" width="420px">
+      <el-form label-width="100px">
+        <el-form-item label="计划名称">
+          <el-input v-model="planEdit.title" maxlength="60" />
+        </el-form-item>
+        <el-form-item label="每周可投入">
+          <el-input-number v-model="planEdit.weekly_hours" :min="1" :max="40" />
+          <span class="unit">小时</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editPlanVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingPlan" @click="saveEditPlan">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="editTaskVisible" title="编辑任务" width="620px">
+      <el-form label-width="90px">
+        <el-form-item label="标题">
+          <el-input v-model="taskEdit.title" maxlength="40" />
+        </el-form-item>
+        <el-form-item label="阶段">
+          <el-select v-model="taskEdit.阶段" style="width: 160px">
+            <el-option v-for="s in STAGE_ORDER" :key="s" :label="s" :value="s" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="事项">
+          <el-input v-model="taskEdit.事项" type="textarea" :rows="3" />
+        </el-form-item>
+        <el-form-item label="预计小时">
+          <el-input-number v-model="taskEdit.estimated_hours" :min="0" :precision="1" />
+        </el-form-item>
+        <el-form-item label="预计周数">
+          <el-input-number v-model="taskEdit.estimated_weeks" :min="0" :precision="1" />
+        </el-form-item>
+        <el-form-item label="验收项">
+          <el-input
+            v-model="taskEdit.acceptance_text"
+            type="textarea"
+            :rows="4"
+            placeholder="每行一条可勾选的验收标准"
+          />
+        </el-form-item>
+        <el-form-item label="资源起点">
+          <el-input v-model="taskEdit.资源起点" placeholder="一句话练习起点或参考路径" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editTaskVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingTask" @click="saveEditTask">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -285,10 +389,14 @@ import {
   listStudents,
   patchPlanTask,
   pollTask,
+  reactivatePlan,
   reuploadResume,
   syncTaskProfile,
+  updatePlan,
+  updatePlanTask,
 } from '../api'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
+import { profileLabel } from '../utils/profileLabel'
 
 const route = useRoute()
 const router = useRouter()
@@ -312,6 +420,15 @@ const growth = reactive({ items: [], profile_events: [] })
 const growthJobCode = ref('')
 const newTaskText = ref('')
 const fileInput = ref(null)
+const editPlanVisible = ref(false)
+const savingPlan = ref(false)
+const planEdit = reactive({ id: null, title: '', weekly_hours: 10 })
+const editTaskVisible = ref(false)
+const savingTask = ref(false)
+const taskEdit = reactive({
+  id: null, title: '', 事项: '', 阶段: '短期',
+  estimated_hours: 0, estimated_weeks: 0, acceptance_text: '', 资源起点: '',
+})
 const profileUpdated = ref('')
 const latestReportRef = ref(null)
 const fromInterview = computed(() => route.query.from_interview === '1')
@@ -444,6 +561,7 @@ const staleDays = computed(() => {
   return Math.max(0, Math.floor(diff / 86400000))
 })
 const staleReminder = computed(() => staleDays.value >= 14)
+const stalePlan = computed(() => plans.value.find((p) => p.status !== 'archived' && p.stale) || null)
 
 const jobCode = computed(() => {
   const latestReport = latestReportRef.value
@@ -459,14 +577,27 @@ const loadGrowth = async (code) => {
   profileUpdated.value = growthData.profile_updated_at || ''
 }
 
+const allTagsMastered = (task) => {
+  const tags = task.skill_tags || []
+  if (!tags.length) return false
+  const mastered = new Set(task.已掌握技能 || [])
+  return tags.every((t) => mastered.has(t))
+}
+
 const pendingSyncCount = (plan) => {
   if (expandedPlan.value === plan.id && planDetail.value && planDetail.value.id === plan.id) {
     return (planDetail.value.任务 || []).filter(
-      (t) => t.status === 'done' && (t.skill_tags || []).length && !t.synced_at
+      (t) => t.status === 'done' && (t.skill_tags || []).length && !t.synced_at && !allTagsMastered(t)
     ).length
   }
   return Number(plan.待同步技能 || 0)
 }
+
+const plainSyncHint = (text) =>
+  String(text || '')
+    .replace('已掌握，无需同步', '已掌握，画像已有')
+    .replace('已掌握，无需重复记入', '已掌握，画像已有')
+    .replace('不涉及技能点亮', '不涉及技能掌握')
 
 const openPlan = async (plan, { keepGrowth = false } = {}) => {
   expandedPlan.value = plan.id
@@ -597,15 +728,75 @@ const exportIcs = async (plan) => {
 const onPlanCommand = (command, plan) => {
   if (command === 'ics') exportIcs(plan)
   else if (command === 'delete') removePlan(plan)
+  else if (command === 'editPlan') openEditPlan(plan)
+  else if (command === 'regenerate') regeneratePlan(plan)
 }
 
-const createPlan = async () => {
+const openEditPlan = (plan) => {
+  planEdit.id = plan.id
+  planEdit.title = formatPlanTitle(plan.title)
+  planEdit.weekly_hours = Number(plan.weekly_hours) || 10
+  editPlanVisible.value = true
+}
+
+const saveEditPlan = async () => {
+  if (!planEdit.id || savingPlan.value) return
+  savingPlan.value = true
+  try {
+    await updatePlan(planEdit.id, {
+      title: planEdit.title,
+      weekly_hours: planEdit.weekly_hours,
+    })
+    editPlanVisible.value = false
+    ElMessage.success('计划已更新')
+    await load()
+  } finally {
+    savingPlan.value = false
+  }
+}
+
+const openEditTask = (task) => {
+  taskEdit.id = task.id
+  taskEdit.title = taskTitle(task)
+  taskEdit.事项 = task.事项 || ''
+  taskEdit.阶段 = task.阶段 || '短期'
+  taskEdit.estimated_hours = Number(task.预计小时 || 0)
+  taskEdit.estimated_weeks = Number(task.预计周数 || 0)
+  taskEdit.acceptance_text = acceptanceList(task).join('\n')
+  taskEdit.资源起点 = task.资源起点 || ''
+  editTaskVisible.value = true
+}
+
+const saveEditTask = async () => {
+  if (!taskEdit.id || savingTask.value || !planDetail.value) return
+  savingTask.value = true
+  try {
+    const items = taskEdit.acceptance_text.split('\n').map((s) => s.trim()).filter(Boolean)
+    const res = await updatePlanTask(planDetail.value.id, taskEdit.id, {
+      title: taskEdit.title,
+      事项: taskEdit.事项,
+      阶段: taskEdit.阶段,
+      estimated_hours: taskEdit.estimated_hours,
+      estimated_weeks: taskEdit.estimated_weeks,
+      验收项: items,
+      资源起点: taskEdit.资源起点,
+    })
+    planDetail.value = res
+    updatePlanProgress(res)
+    editTaskVisible.value = false
+    ElMessage.success('任务已更新')
+  } finally {
+    savingTask.value = false
+  }
+}
+
+const doCreatePlan = async (hours) => {
   creating.value = true
   try {
     await createPlanApi({
       student_id: studentId.value,
       job_code: jobCode.value || null,
-      weekly_hours: weeklyHours.value,
+      weekly_hours: Number(hours) || weeklyHours.value,
     })
     ElMessage.success('学习计划已生成')
     createFormOpen.value = false
@@ -613,6 +804,53 @@ const createPlan = async () => {
   } finally {
     creating.value = false
   }
+}
+
+const createPlan = async () => {
+  const active = plans.value.find((p) => p.status !== 'archived')
+  if (active) {
+    try {
+      await ElMessageBox.confirm(
+        '同一岗位只保留一份当前计划。继续生成会把现有计划转为旧计划（只读，可查看），是否继续？',
+        '替换当前计划',
+        { type: 'warning', confirmButtonText: '继续生成', cancelButtonText: '取消' }
+      )
+    } catch {
+      return
+    }
+  }
+  await doCreatePlan(weeklyHours.value)
+}
+
+const regeneratePlan = async (plan) => {
+  try {
+    await ElMessageBox.confirm(
+      `将按每周约 ${plan.weekly_hours} 小时重新生成同岗位计划，现有计划会转为旧计划。是否继续？`,
+      '重新生成计划',
+      { type: 'warning', confirmButtonText: '重新生成', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  weeklyHours.value = Number(plan.weekly_hours) || weeklyHours.value
+  await doCreatePlan(plan.weekly_hours)
+}
+
+const regenerateFromStale = async () => {
+  if (!stalePlan.value) return
+  await regeneratePlan(stalePlan.value)
+}
+
+const reactivateOldPlan = (plan) => {
+  ElMessageBox.confirm(
+    '将把这份旧计划设为当前计划：现在的当前计划会转为旧计划；画像不会回滚，已记入的技能继续保留；旧计划基于旧画像，部分任务可能已无需再做。',
+    '设为当前计划',
+    { type: 'warning', confirmButtonText: '设为当前计划', cancelButtonText: '取消' }
+  ).then(async () => {
+    await reactivatePlan(plan.id)
+    ElMessage.success('已设为当前计划')
+    await load()
+  }).catch(() => {})
 }
 
 const updatePlanProgress = (detail) => {
@@ -632,12 +870,12 @@ const syncProfile = async (task) => {
   const tags = (task.skill_tags || []).join('、')
   ElMessageBox.confirm(
     `将把技能「${tags}」写入你的画像（记录：任务《${taskTitle(task)}》验收完成）。`,
-    '同步到画像',
-    { type: 'warning', confirmButtonText: '确认同步', cancelButtonText: '取消' }
+    '记入画像',
+    { type: 'warning', confirmButtonText: '确认记入', cancelButtonText: '取消' }
   ).then(async () => {
     const res = await syncTaskProfile(planDetail.value.id, task.id)
     const lit = (res.synced_skills || []).join('、')
-    ElMessage.success(lit ? `画像已更新：${lit}` : '画像中已包含该技能')
+    ElMessage.success(lit ? `画像已更新：${lit}` : (res.提示 || '画像中已包含该技能'))
     await load()
   }).catch(() => {})
 }
@@ -751,9 +989,10 @@ watch(() => route.query.student_id, (v) => {
 .head-right { display: flex; align-items: center; gap: 10px; }
 .header-note { font-size: 13px; color: var(--warm-text-muted); }
 .student-pick { width: 220px; }
+.profile-static { color: var(--warm-text-secondary); font-size: 13px; }
 .empty-wrap { padding: 16px 0; }
 .metrics-line {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--warm-text-secondary);
   padding: 2px 0 10px;
   border-bottom: 1px solid var(--glass-border);
@@ -762,11 +1001,11 @@ watch(() => route.query.student_id, (v) => {
 .reminder { margin-bottom: 12px; }
 .reminder-actions { margin-top: 8px; }
 .from-interview-tip { margin-top: 8px; }
-.plan-create { padding: 0 0 12px; border-bottom: 1px solid var(--glass-border); margin-bottom: 4px; }
+.plan-create { padding: 0 0 10px; border-bottom: 1px solid var(--glass-border); margin-bottom: 4px; }
 .create-head { display: flex; align-items: center; gap: 10px; }
 .plan-create-label { color: var(--warm-text); font-weight: 600; font-size: 14px; }
 .create-form { margin-top: 8px; }
-.plan-create-tip { color: var(--warm-text-muted); font-size: 12px; line-height: 1.7; }
+
 .plans-wrap { display: flex; flex-direction: column; }
 .plan-block { padding: 14px 0 12px; border-bottom: 1px solid var(--glass-border); }
 .plan-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -780,11 +1019,11 @@ watch(() => route.query.student_id, (v) => {
   align-items: center;
   gap: 8px;
   margin: 2px 0 6px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: #b88230;
 }
 .plan-collapsed-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.plan-next-hint { color: var(--warm-text-muted); font-size: 12.5px; }
+.plan-next-hint { color: var(--warm-text-muted); font-size: 13px; }
 .plan-next-hint.done { color: #3f9d5c; }
 .stage-tabs { display: flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--glass-border); margin-top: 4px; }
 .stage-tab {
@@ -800,48 +1039,57 @@ watch(() => route.query.student_id, (v) => {
 .stage-tab.active { color: var(--warm-text); font-weight: 600; border-bottom-color: var(--warm-accent, #1f2329); }
 .tab-count { color: var(--warm-text-muted); font-size: 12px; margin-left: 2px; }
 .collapse-plan-btn { margin-left: auto; color: var(--warm-text-muted); }
-.stage-empty { color: var(--warm-text-muted); font-size: 12.5px; padding: 14px 0; }
+.stage-empty { color: var(--warm-text-muted); font-size: 13px; padding: 14px 0; }
 .task-row { display: flex; align-items: flex-start; gap: 8px; padding: 9px 0; border-bottom: 1px dashed #eef0f3; }
 .task-row:last-of-type { border-bottom: none; }
 .task-row.done .task-title { color: var(--warm-text-muted); text-decoration: line-through; }
 .task-main { flex: 1; min-width: 0; }
 .task-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; line-height: 1.6; cursor: pointer; }
-.task-title { color: var(--warm-text); font-size: 14px; font-weight: 500; }
+.task-title { color: var(--warm-text); font-size: 14px; font-weight: 600; }
 .next-badge {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--warm-accent, #1f2329);
   border: 1px solid var(--glass-border, #e5e7eb);
   padding: 0 5px;
   line-height: 1.6;
   flex-shrink: 0;
 }
-.cost-chip { font-size: 11.5px; color: var(--warm-text-muted); }
+.cost-chip { font-size: 12px; color: var(--warm-text-muted); }
 .skill-chip {
-  font-size: 11px;
+  font-size: 12px;
   border-radius: 999px;
   padding: 1px 8px;
   background: #f2f3f5;
   color: var(--warm-text-muted);
 }
 .skill-chip.lit { background: #e9f4ec; color: #3f9d5c; }
-.sync-flag { font-size: 11px; color: #3f9d5c; }
-.pending-sync-flag { font-size: 11px; color: #b88230; }
-.mastered-flag { font-size: 11px; color: var(--warm-text-muted); }
+.sync-flag { font-size: 12px; color: #3f9d5c; }
+.pending-sync-flag { font-size: 12px; color: #b88230; }
+.mastered-flag { font-size: 12px; color: var(--warm-text-muted); }
 .task-toggle {
-  border: none;
-  background: transparent;
-  color: var(--warm-text-muted);
-  font-size: 12px;
+  border: 1px solid var(--glass-border, #e5e7eb);
+  background: #fff;
+  color: var(--warm-text-secondary);
+  font-size: 13px;
   cursor: pointer;
-  padding: 2px 0 2px 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
   flex-shrink: 0;
+  white-space: nowrap;
 }
+.task-toggle:hover { background: #f5f6f8; color: var(--warm-text); }
 .task-detail { padding: 6px 0 2px 24px; }
-.task-desc { margin: 0 0 6px; color: var(--warm-text-secondary); font-size: 12.5px; line-height: 1.75; }
+.task-desc { margin: 0 0 6px; color: var(--warm-text-secondary); font-size: 13.5px; line-height: 1.75; }
 .detail-label { display: inline-block; color: var(--warm-text-muted); font-size: 12px; font-weight: 600; margin-right: 6px; }
 .accept-list { margin: 4px 0 6px 0; padding-left: 18px; }
-.accept-list li { color: var(--warm-text-secondary); font-size: 12.5px; line-height: 1.75; margin-bottom: 2px; }
-.task-res { color: var(--warm-text-secondary); font-size: 12.5px; line-height: 1.7; margin-bottom: 4px; }
+.accept-list li { color: var(--warm-text-secondary); font-size: 13.5px; line-height: 1.75; margin-bottom: 2px; }
+.task-res { color: var(--warm-text-secondary); font-size: 13.5px; line-height: 1.7; margin-bottom: 4px; }
+.task-resources { margin-bottom: 6px; }
+.resource-row { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font-size: 13px; line-height: 1.8; margin-top: 3px; }
+.resource-link { color: #2f6fed; text-decoration: none; }
+.resource-link:hover { text-decoration: underline; }
+.resource-note { color: var(--warm-text-muted); font-size: 12px; }
+.archived-note { font-size: 13px; color: var(--warm-text-muted); padding: 6px 0 8px; }
 .task-mastered { color: var(--warm-text-muted); font-size: 12px; line-height: 1.7; margin-bottom: 4px; }
 .task-foot-note { color: var(--warm-text-muted); font-size: 12px; margin-top: 2px; }
 .task-detail-actions { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
@@ -849,11 +1097,10 @@ watch(() => route.query.student_id, (v) => {
 .task-add { display: flex; align-items: center; gap: 8px; max-width: 420px; }
 .retest-block { margin-top: 16px; border-top: 1px solid var(--glass-border); padding-top: 14px; }
 .block-title { color: var(--warm-text); font-weight: 600; font-size: 14px; margin-bottom: 4px; }
-.retest-desc { font-size: 12.5px; color: var(--warm-text-muted); line-height: 1.7; margin-bottom: 8px; }
 .retest-actions { display: flex; gap: 8px; margin-bottom: 12px; }
-.sub-title { font-size: 13px; font-weight: 600; color: var(--warm-text); margin-bottom: 6px; }
+.sub-title { font-size: 14px; font-weight: 600; color: var(--warm-text); margin-bottom: 6px; }
 .growth-row { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
-.growth-job { flex: 1; color: var(--warm-text); font-size: 13px; }
+.growth-job { flex: 1; color: var(--warm-text); font-size: 14px; }
 .growth-total { font-weight: 700; }
 .growth-grade { color: var(--warm-text-muted); font-size: 12px; }
 .growth-date { color: var(--warm-text-muted); font-size: 12px; }

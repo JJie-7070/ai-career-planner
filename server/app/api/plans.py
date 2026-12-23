@@ -14,7 +14,10 @@ from server.app.services.learning_plan import (
     delete_task,
     get_plan,
     list_plans,
+    reactivate_plan,
     sync_task_to_profile,
+    update_plan_fields,
+    update_task_fields,
     update_task_status,
 )
 
@@ -39,8 +42,27 @@ class TaskAddRequest(BaseModel):
     资源起点: str = ""
 
 
+class PlanPatchRequest(BaseModel):
+    title: str | None = None
+    weekly_hours: int | None = Field(default=None, ge=1, le=40)
+
+
 class TaskPatchRequest(BaseModel):
-    status: str = Field(description="pending / done")
+    status: str | None = Field(default=None, description="pending / done")
+    title: str | None = None
+    事项: str | None = None
+    阶段: str | None = None
+    预计投入: str | None = None
+    estimated_hours: float | None = Field(default=None, ge=0)
+    estimated_weeks: float | None = Field(default=None, ge=0)
+    验收标准: str | None = None
+    验收项: list[str] | None = None
+    资源起点: str | None = None
+
+
+def _assert_plan_active(plan: dict) -> None:
+    if plan.get("status") == "archived":
+        raise HTTPException(status_code=400, detail="旧计划只能查看，不能修改")
 
 
 def _assert_plan_access(plan_id: int, user: dict | None) -> dict:
@@ -77,9 +99,27 @@ def detail(plan_id: int, user: dict | None = Depends(get_optional_user)) -> dict
     return _assert_plan_access(plan_id, user)
 
 
+@router.patch("/{plan_id}")
+def patch_plan(
+    plan_id: int,
+    req: PlanPatchRequest,
+    user: dict | None = Depends(get_optional_user),
+) -> dict:
+    data = _assert_plan_access(plan_id, user)
+    _assert_plan_active(data)
+    try:
+        updated = update_plan_fields(plan_id, req.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"学习计划不存在：{plan_id}")
+    return updated
+
+
 @router.post("/{plan_id}/tasks")
 def add(plan_id: int, req: TaskAddRequest, user: dict | None = Depends(get_optional_user)) -> dict:
-    _assert_plan_access(plan_id, user)
+    plan = _assert_plan_access(plan_id, user)
+    _assert_plan_active(plan)
     data = add_task(plan_id, req.model_dump())
     if data is None:
         raise HTTPException(status_code=404, detail=f"学习计划不存在：{plan_id}")
@@ -93,9 +133,17 @@ def patch(
     req: TaskPatchRequest,
     user: dict | None = Depends(get_optional_user),
 ) -> dict:
-    _assert_plan_access(plan_id, user)
+    plan = _assert_plan_access(plan_id, user)
+    _assert_plan_active(plan)
+    payload = req.model_dump(exclude_none=True)
     try:
-        data = update_task_status(plan_id, task_id, req.status)
+        if payload.keys() == {"status"}:
+            data = update_task_status(plan_id, task_id, payload["status"])
+        else:
+            status = payload.pop("status", None)
+            data = update_task_fields(plan_id, task_id, payload)
+            if data is not None and status is not None:
+                data = update_task_status(plan_id, task_id, status)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if data is None:
@@ -110,7 +158,8 @@ def sync_profile(
     user: dict | None = Depends(get_optional_user),
 ) -> dict:
     """任务完成事实同步学生画像（D5）：确认式确定性增量更新（无 LLM）。"""
-    _assert_plan_access(plan_id, user)
+    plan = _assert_plan_access(plan_id, user)
+    _assert_plan_active(plan)
     try:
         return sync_task_to_profile(task_id, plan_id=plan_id)
     except ValueError as exc:
@@ -123,11 +172,24 @@ def remove_task(
     task_id: int,
     user: dict | None = Depends(get_optional_user),
 ) -> dict:
-    _assert_plan_access(plan_id, user)
+    plan = _assert_plan_access(plan_id, user)
+    _assert_plan_active(plan)
     data = delete_task(plan_id, task_id)
     if data is None:
         raise HTTPException(status_code=404, detail=f"学习计划不存在：{plan_id}")
     return data
+
+
+@router.post("/{plan_id}/reactivate")
+def reactivate(plan_id: int, user: dict | None = Depends(get_optional_user)) -> dict:
+    """旧计划设为当前计划：原当前计划自动转为旧计划，画像不回滚。"""
+    plan = _assert_plan_access(plan_id, user)
+    if plan.get("status") == "active":
+        raise HTTPException(status_code=400, detail="该计划已经是当前计划")
+    updated = reactivate_plan(plan_id)
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"学习计划不存在：{plan_id}")
+    return updated
 
 
 @router.delete("/{plan_id}")

@@ -17,6 +17,7 @@ const props = defineProps({
   indicators: { type: Array, required: true }, // [{ name, max }]
   series: { type: Array, required: true }, // [{ name, value: [...] }]
   height: { type: Number, default: 260 },
+  radius: { type: String, default: '' }, // 可选：容器较窄时传更小半径，避免轴标签被裁切
 })
 
 const chartRef = ref(null)
@@ -43,7 +44,7 @@ const buildOption = () => {
       : undefined,
     radar: {
       indicator: props.indicators,
-      radius: props.series.length > 1 ? '58%' : '68%',
+      radius: props.radius || (props.series.length > 1 ? '58%' : '68%'),
       center: props.series.length > 1 ? ['50%', '46%'] : ['50%', '50%'],
       axisName: { color: '#4e5969', fontSize: 12 },
       splitArea: {

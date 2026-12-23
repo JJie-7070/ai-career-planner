@@ -28,7 +28,6 @@ from server.app.core.llm import chat_json
 from server.app.models.report import (
     CareerGoal,
     CareerReport,
-    GrowthResourcePack,
     MatchAnalysis,
     PathStep,
     PolishNotes,
@@ -39,7 +38,6 @@ from server.app.models.report import (
 )
 from server.app.rag.embedder import embed_texts
 from server.app.rag.retriever import VectorIndex
-from server.app.services import kb_resources
 from server.app.services.matching import DIM_ORDER, run_match
 
 SNIPPET_MAX = 150  # 引用摘录截断长度
@@ -96,6 +94,20 @@ def get_graph_paths(job_name: str) -> list[PathStep]:
     return [PathStep(边类型=r["edge_type"], 目标岗位=r["to_job"], 说明=r["note"] or "") for r in rows]
 
 
+def skill_hit_summary(skill: dict) -> str | None:
+    """技能命中摘要：优先按“要求组”统计（任一满足组只算 1 项），避免 1/7 误导。"""
+    groups = skill.get("requirement_groups") or []
+    if groups:
+        matched = set(skill.get("matched_skills") or [])
+        hit = sum(1 for g in groups if any(name in matched for name in (g.get("技能") or [])))
+        suffix = "（含任一满足组）" if any(g.get("类型") == "任一" for g in groups) else ""
+        return f"已掌握岗位要求技能 {hit}/{len(groups)} 项{suffix}"
+    required = skill.get("required_skills") or []
+    if not required:
+        return None
+    return f"已掌握岗位要求技能 {len(skill.get('matched_skills') or [])}/{len(required)} 项"
+
+
 def build_match_analysis(match: dict) -> MatchAnalysis:
     """从 run_match 结果确定性组装匹配分析章节（优势/短板规则化，可单测）。"""
     dims = {d["维度"]: d["得分"] for d in match["dimensions"]}
@@ -111,8 +123,8 @@ def build_match_analysis(match: dict) -> MatchAnalysis:
         score = dims.get(dim, 0.0)
         if score >= 70:
             desc = _DIM_STRENGTH[dim]
-            if dim == "职业技能" and skill["required_skills"]:
-                desc = f"已掌握岗位要求技能 {len(skill['matched_skills'])}/{len(skill['required_skills'])} 项"
+            if dim == "职业技能":
+                desc = skill_hit_summary(skill) or desc
             strengths.append(f"{dim}（{score:.0f} 分）：{desc}")
 
     gaps: list[str] = []
@@ -298,7 +310,7 @@ def _llm_draft(context: dict) -> ReportDraft:
     schema = (
         '输出 JSON，schema：\n'
         '{"学生概况": str（60-150字，基于学生画像摘要概括，不编造）,\n'
-        ' "维度解读": [{"维度": str, "解读": str}]（覆盖 基础要求/职业技能/职业素养/发展潜力 四维，'
+        ' "维度解读": [{"维度": str, "解读": str}]（覆盖 基础要求/职业技能/职业素养/发展潜力 四方面，'
         '每条 1-2 句并引用具体证据，如命中/缺失技能、维度强度依据）,\n'
         ' "路径说明": str（结合图谱路径说明发展逻辑：晋升/深化路径是目标岗位的发展主线，'
         '换岗路径仅作为可选的横向发展方向简述，不得建议学生放弃目标岗位；图谱路径为空则如实说明暂无图谱数据，'
@@ -310,10 +322,7 @@ def _llm_draft(context: dict) -> ReportDraft:
         '只能引用输入数据里已有的事实，不得编造 JD 原文或要求；'
         '不要加「引用资料/岗位画像/匹配短板/相似岗位案例/学生画像」等来源前缀）,\n'
         ' "评估与调整": {"评估周期": str（写明"每 2 周做一次自评复盘，每 3 个月结合投递反馈校准"）,'
-        ' "指标": [str, ...]}（3-5 条可量化指标）,\n'
-        ' "资源包理由": [{"文档": str（必须逐字取自候选菜单中的文档编号）,'
-        ' "推荐理由": str（1-2 句，锚定学生具体短板与岗位要求，不写空话）}]}'
-        '（候选菜单为空时输出空数组）'
+        ' "指标": [str, ...]}（3-5 条可量化指标）}'
     )
     prompt = (
         "## 输入数据\n"
@@ -323,9 +332,7 @@ def _llm_draft(context: dict) -> ReportDraft:
         f"### 职业图谱路径（从当前岗位出发，可能为空）\n"
         f"{json.dumps(context['paths'], ensure_ascii=False)}\n"
         f"### 相似岗位案例（市场参照）\n{json.dumps(context['similar'], ensure_ascii=False)}\n"
-        f"### 知识库资料摘录（可能为空）\n{json.dumps(context['kb_refs'], ensure_ascii=False)}\n"
-        f"### 成长资源包候选菜单（LLM 只从中选择，不得新增文档）\n"
-        f"{json.dumps(context['resource_menu'], ensure_ascii=False)}\n\n"
+        f"### 知识库资料摘录（可能为空）\n{json.dumps(context['kb_refs'], ensure_ascii=False)}\n\n"
         f"## 输出要求\n{schema}"
     )
     # 报告生成：思考模式（规划质量优先）+ 幂等缓存（同学生/同岗位重复生成零成本）
@@ -363,10 +370,6 @@ def generate_report(student_id: int, job_code: str, weights: dict | None = None,
     analysis = build_match_analysis(match)
     paths = get_graph_paths(job_name)
     refs = _collect_refs(job_name, industry, job_code)
-
-    # 成长资源包（一期A）：确定性候选，LLM 只补推荐理由
-    _report_progress(30, "整理学习资源")
-    pack = kb_resources.build_resource_candidates(match, profile, job_name=job_name)
 
     dims = {d["维度"]: d["得分"] for d in match["dimensions"]}
     context = {
@@ -408,15 +411,10 @@ def generate_report(student_id: int, job_code: str, weights: dict | None = None,
             {"来源": r["来源"], "摘录": r["摘录"]}
             for r in refs if r["类型"] == "知识库"
         ],
-        "resource_menu": [
-            {"文档": item.文档, "文档名": item.文档名, "方向": item.方向, "锚定短板": item.锚定短板}
-            for item in pack.推荐
-        ],
     }
     _report_progress(40, "生成报告内容（约 1-2 分钟）")
     draft = _llm_draft(context)
     _ground_action_basis(draft.行动计划, context)
-    pack = kb_resources.merge_reasons(pack, draft.资源包理由)
 
     _report_progress(90, "整理报告章节")
     analysis.维度解读 = draft.维度解读
@@ -428,7 +426,6 @@ def generate_report(student_id: int, job_code: str, weights: dict | None = None,
         职业目标与路径=CareerGoal(目标岗位=job_name, 发展路径=paths, 路径说明=draft.路径说明),
         行动计划=draft.行动计划,
         评估与调整=draft.评估与调整,
-        成长资源包=pack,
     )
 
 
@@ -462,9 +459,6 @@ def check_completeness(report: CareerReport) -> dict:
             issues.append(f"{s.阶段}阶段行动项少于 2 条")
     if len(report.评估与调整.指标) < 3:
         issues.append("评估指标少于 3 条")
-    # 成长资源包：候选数>0 且推荐为空才报缺失（旧报告 default pack 与 KB 未嵌入不误报）
-    if report.成长资源包.候选数 > 0 and not report.成长资源包.推荐:
-        issues.append("成长资源包候选已生成但推荐为空")
     return {"complete": not issues, "缺失项": issues}
 
 
@@ -705,6 +699,19 @@ def get_report(report_id: int) -> dict | None:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
+
+
+def delete_report(report_id: int) -> bool:
+    """删除报告及其历史版本快照；返回是否实际删除。"""
+    with db_conn() as conn:
+        ensure_report_table(conn)
+        ensure_report_versions_table(conn)
+        cur = conn.execute("DELETE FROM reports WHERE id = ?", (report_id,))
+        if cur.rowcount == 0:
+            return False
+        conn.execute("DELETE FROM report_versions WHERE report_id = ?", (report_id,))
+        conn.commit()
+        return True
 
 
 def list_reports(student_id: int | None = None, student_ids: list[int] | None = None) -> list[dict]:

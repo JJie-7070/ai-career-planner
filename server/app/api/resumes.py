@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse
 from server.app.core.auth import get_optional_user
 from server.app.core.db import get_conn
 from server.app.core.ownership import assert_student_access
-from server.app.models.resume import ResumeOptimizeRequest
+from server.app.models.resume import ResumeOptimizeRequest, ResumeSuggestionApplyRequest
 from server.app.services.resume_parser import ResumeParseError, parse_resume
 from server.app.services.resume_skill import (
     TEMPLATES,
@@ -31,6 +31,7 @@ from server.app.services.resume_store import (
     latest_upload,
     list_resume_documents,
     stage_resume_file,
+    update_suggestion_state,
 )
 from server.app.services.task_runner import submit_task
 
@@ -159,6 +160,83 @@ def document_detail(
         raise HTTPException(status_code=403, detail="该简历文档不属于当前学生，禁止访问")
     assert_student_access(student_id, user)
     return doc
+
+
+@router.post("/documents/{doc_id}/suggestions/{index}/ignore")
+def ignore_suggestion(
+    doc_id: int,
+    index: int,
+    student_id: int = Query(..., gt=0),
+    user: dict | None = Depends(get_optional_user),
+) -> dict:
+    """忽略一条待确认建议，持久化状态。"""
+    doc = get_resume_document(doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail=f"优化简历不存在：{doc_id}")
+    if int(doc["student_id"]) != int(student_id):
+        raise HTTPException(status_code=403, detail="该简历文档不属于当前学生，禁止访问")
+    assert_student_access(student_id, user)
+    suggestions = (doc.get("diff") or {}).get("suggestions") or []
+    if index < 0 or index >= len(suggestions):
+        raise HTTPException(status_code=404, detail="建议不存在")
+    updated = update_suggestion_state(doc_id, index, "ignored")
+    return updated or doc
+
+
+@router.post("/documents/{doc_id}/suggestions/{index}/apply")
+def apply_suggestion(
+    doc_id: int,
+    index: int,
+    req: ResumeSuggestionApplyRequest,
+    background_tasks: BackgroundTasks,
+    user: dict | None = Depends(get_optional_user),
+) -> dict:
+    """采纳建议并按确认内容重新生成一份新简历（不覆盖原简历/旧优化文档）。"""
+    doc = get_resume_document(doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail=f"优化简历不存在：{doc_id}")
+    if int(doc["student_id"]) != int(req.student_id):
+        raise HTTPException(status_code=403, detail="该简历文档不属于当前学生，禁止访问")
+    assert_student_access(req.student_id, user)
+    suggestions = (doc.get("diff") or {}).get("suggestions") or []
+    if index < 0 or index >= len(suggestions):
+        raise HTTPException(status_code=404, detail="建议不存在")
+    suggestion = suggestions[index]
+    section = str(suggestion.get("section") or "")
+    text = (req.text or "").strip()
+    is_objective = "求职意向" in section or section.lower() == "objective"
+    if is_objective:
+        objective_override = text or str(suggestion.get("text") or "").strip()
+        if not objective_override:
+            raise HTTPException(status_code=400, detail="请填写确认后的求职意向")
+        confirmed_supplements: list[dict] = []
+    else:
+        if not text:
+            raise HTTPException(status_code=400, detail="请填写你确实具备的真实内容后再重新生成")
+        objective_override = None
+        confirmed_supplements = [{"section": section, "text": text}]
+    update_suggestion_state(doc_id, index, "accepted")
+    task_id = submit_task(
+        background_tasks,
+        "resume_optimize",
+        {
+            "student_id": int(doc["student_id"]),
+            "job_code": doc["job_code"],
+            "template_id": doc["template_id"],
+            "accepted_from": {"document_id": doc_id, "suggestion_index": index},
+        },
+        lambda progress: run_optimize_task(
+            int(doc["student_id"]),
+            doc["job_code"],
+            doc["template_id"],
+            source_upload_id=int(doc.get("source_upload_id") or 0) or None,
+            progress=progress,
+            objective_override=objective_override,
+            confirmed_supplements=confirmed_supplements,
+            accepted_from={"document_id": doc_id, "suggestion_index": index},
+        ),
+    )
+    return {"task_id": task_id, "type": "resume_optimize"}
 
 
 @router.get("/documents/{doc_id}/download")

@@ -14,7 +14,6 @@
         <div ref="chartRef" class="chart"></div>
         <el-empty v-if="!loading && !nodes.length" description="图谱数据为空" />
       </div>
-      <div class="tip">点击节点查看岗位画像；深色节点为已人工校准方向，浅色为其他岗位</div>
     </el-card>
 
     <!-- 匹配-图谱联动（M4）：高亮目标岗位及其晋升/换岗路径 -->
@@ -93,7 +92,7 @@ const buildOption = (data) => {
   const isRelated = (e) => isHighlight(e.source) || isHighlight(e.target)
   const nodeItems = data.nodes.map((n) => {
     const calibrated = !!n.calibrated
-    const category = n.portrait_count > 0 ? (calibrated ? '已人工校准方向' : '其他岗位') : '暂无画像'
+    const category = n.portrait_count > 0 ? (calibrated ? '已人工核对方向' : '其他岗位') : '暂无画像'
     // 用对数压缩节点尺寸：避免数百条画像的岗位把节点撑成巨大黑块、遮挡标签
     const baseSize = Math.min(28, 14 + Math.log2(1 + (n.portrait_count || 0)) * 2)
     return {
@@ -141,13 +140,13 @@ const buildOption = (data) => {
       formatter: (p) => {
         if (p.dataType === 'edge') {
           return `${p.data.source}<br/>— ${p.data.edge_type} →<br/>${p.data.target}` +
-            (p.data.note ? `<br/><span style="color:#909399">${p.data.note}</span>` : '')
+            (p.data.note ? `<br/><span style="color:#667085">${p.data.note}</span>` : '')
         }
-        const calib = p.data.calibrated ? '已人工校准方向' : '其他岗位'
+        const calib = p.data.calibrated ? '已人工核对方向' : '其他岗位'
         return `${p.data.name}<br/>${calib}<br/>画像数量：${p.data.portrait_count}<br/>换岗关联：${p.data.lateral_degree}`
       },
     },
-    legend: [{ data: ['已人工校准方向', '其他岗位'], textStyle: { color: '#4e5969' } }],
+    legend: [{ data: ['已人工核对方向', '其他岗位'], textStyle: { color: '#4e5969' } }],
     series: [
       {
         type: 'graph',
@@ -156,7 +155,7 @@ const buildOption = (data) => {
         draggable: true,
         force: { repulsion: 340, edgeLength: 120, gravity: 0.09 },
         categories: [
-          { name: '已人工校准方向', itemStyle: { color: '#1f2329' } },
+          { name: '已人工核对方向', itemStyle: { color: '#1f2329' } },
           { name: '其他岗位', itemStyle: { color: '#9aa7b8', opacity: 0.85 } },
         ],
         label: { show: true, position: 'bottom', color: '#1f2329', fontSize: 11, width: 84, overflow: 'truncate' },

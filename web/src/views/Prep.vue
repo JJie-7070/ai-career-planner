@@ -4,7 +4,6 @@
       <template #header>
         <div class="card-head">
           <span class="card-title">求职准备</span>
-          <span class="header-note">简历优化 · 语音模拟面试</span>
         </div>
       </template>
 
@@ -22,20 +21,21 @@
               <template v-if="overview?.latest_upload">
                 <span class="status-label">原始简历</span>
                 <span class="status-main">{{ overview.latest_upload.file_name }}</span>
-                <span class="status-time">已保存于 {{ (overview.latest_upload.created_at || '').slice(0, 16) }}</span>
                 <el-button size="small" link type="primary" :loading="uploading" @click="resumeInput?.click()">
                   更换简历
                 </el-button>
-                <span class="status-tip">优化只读取该原始简历，不覆盖原文件</span>
               </template>
               <template v-else-if="overview">
                 <span class="status-label warn">缺少原始简历</span>
-                <span class="status-main">还没有保存原始简历，直接上传一份即可使用简历优化（不改变现有画像）</span>
+                <span class="status-main">还没有保存原始简历，请先上传</span>
                 <el-button size="small" type="primary" plain :loading="uploading" @click="resumeInput?.click()">
                   上传原始简历
                 </el-button>
               </template>
               <input ref="resumeInput" type="file" accept=".docx,.pdf" style="display: none" @change="onResumeFile" />
+            </div>
+            <div class="tip-line">
+              仅基于原简历事实改写，不覆盖原简历；支持 .docx / .pdf（10MB 内）。
             </div>
 
             <!-- 优化表单 -->
@@ -78,9 +78,6 @@
                 >开始优化简历</el-button>
               </el-form-item>
             </el-form>
-            <div class="tip-line">
-              {{ currentTemplate?.desc }}。只重排、提炼、量化原简历已有事实，不编造经历、数字或技能；新增建议会标注「待确认」且不写入正文。原始简历和生成文件仅保存在本机，删除学生时一并清理。
-            </div>
             <div v-if="optimizing" class="opt-progress">
               <el-progress :percentage="optProgress" :stroke-width="10" />
               <span class="opt-stage">{{ optStage || '任务已提交，等待执行' }}</span>
@@ -92,7 +89,7 @@
                 <div>
                   <div class="result-title">优化简历 · {{ detail.职位名称 }}</div>
                   <div class="result-meta">
-                    模板：{{ templateName(detail.template_id) }} ｜ 公司：{{ detail.公司全称 || '—' }} ｜ 生成于 {{ (detail.created_at || '—').slice(0, 16) }}
+                    模板：{{ templateName(detail.template_id) }} ｜ 公司：{{ detail.公司全称 || '—' }}
                   </div>
                 </div>
                 <el-button type="primary" plain :icon="'Download'" @click="downloadDoc(detail)">下载优化简历 .docx</el-button>
@@ -104,21 +101,46 @@
                   因缺少原文依据未采用 {{ detail.diff.rejected.length }} 处
                 </el-tag>
                 <el-tag v-if="detail.diff?.suggestions?.length" type="warning" effect="plain">
-                  待确认建议 {{ detail.diff.suggestions.length }} 条（未写入正文）
+                  待确认建议 {{ detail.diff.suggestions.length }} 条
                 </el-tag>
               </div>
 
-              <h4 class="sec-title">改写对比</h4>
-              <el-empty v-if="!detail.diff?.changes?.length" description="本次没有可应用的改写，已按原简历事实排版" :image-size="48" />
-              <div v-for="(c, i) in detail.diff?.changes || []" :key="i" class="diff-card">
-                <div class="diff-item-id">第 {{ i + 1 }} 处</div>
-                <div class="diff-original"><span class="diff-tag">原文</span>{{ c.original }}</div>
-                <div class="diff-new"><span class="diff-tag new">改写</span>{{ c.rewritten }}</div>
-                <div v-if="c.reason" class="diff-reason">理由：{{ c.reason }}</div>
-                <div v-if="c.source_quotes?.length" class="diff-quote">
-                  原文依据：<span v-for="(q, qi) in c.source_quotes" :key="qi" class="quote-chip">「{{ q }}」</span>
-                </div>
+              <div class="sec-head-row">
+                <h4 class="sec-title">改写对比</h4>
+                <el-button
+                  v-if="detail.diff?.changes?.length"
+                  link
+                  size="small"
+                  @click="diffOpen = !diffOpen"
+                >{{ diffOpen ? '收起改写对比' : '展开改写对比' }}</el-button>
               </div>
+              <el-empty
+                v-if="!detail.diff?.changes?.length"
+                description="本次没有可应用的改写，已按原简历事实排版"
+                :image-size="48"
+              />
+              <template v-if="diffOpen">
+                <div v-for="(c, i) in detail.diff?.changes || []" :key="i" class="diff-card">
+                  <div class="diff-card-head">
+                    <span class="diff-item-id">改写 {{ i + 1 }}</span>
+                    <el-tag v-if="c.user_confirmed" size="small" type="success" effect="plain">你确认补充</el-tag>
+                    <el-button
+                      v-if="c.reason || c.source_quotes?.length"
+                      link
+                      size="small"
+                      @click="toggleBasis(i)"
+                    >{{ basisOpen[i] ? '收起依据' : '查看改写依据' }}</el-button>
+                  </div>
+                  <div v-if="c.original" class="diff-original"><span class="diff-tag">原文</span>{{ c.original }}</div>
+                  <div class="diff-new"><span class="diff-tag new">改写</span>{{ c.rewritten }}</div>
+                  <div v-show="basisOpen[i]" class="diff-basis">
+                    <div v-if="c.reason" class="diff-reason">理由：{{ c.reason }}</div>
+                    <div v-if="c.source_quotes?.length" class="diff-quote">
+                      原文依据：<span v-for="(q, qi) in c.source_quotes" :key="qi" class="quote-chip">「{{ q }}」</span>
+                    </div>
+                  </div>
+                </div>
+              </template>
 
               <template v-if="detail.diff?.rejected?.length">
                 <h4 class="sec-title">因缺少原文依据未采用的改写</h4>
@@ -133,12 +155,34 @@
                 />
               </template>
 
-              <template v-if="detail.diff?.suggestions?.length">
-                <h4 class="sec-title">建议补充（待你确认，未写入简历正文）</h4>
-                <div v-for="(s, i) in detail.diff.suggestions" :key="'s' + i" class="suggest-row">
-                  <el-tag size="small" type="warning" effect="plain">{{ s.section || '补充建议' }}</el-tag>
-                  <span class="suggest-text">{{ s.text }}</span>
-                  <span class="suggest-reason">{{ s.reason }}</span>
+              <template v-if="suggestionList.length">
+                <h4 class="sec-title">建议补充（待确认）</h4>
+                <div v-if="pendingSuggestions.length" class="suggest-hint">
+                  这些是岗位相关但原简历没有依据的方向，系统不会自动写入；采纳后会按你确认的内容重新生成一份新简历。
+                </div>
+                <div v-for="s in pendingSuggestions" :key="'s' + s.index" class="suggest-row">
+                  <div class="suggest-main">
+                    <el-tag size="small" type="warning" effect="plain">{{ s.section || '补充建议' }}</el-tag>
+                    <span class="suggest-text">{{ s.text }}</span>
+                    <span class="suggest-reason" :title="s.reason">{{ s.reason }}</span>
+                  </div>
+                  <div class="suggest-actions">
+                    <el-button size="small" type="primary" plain @click="openApplySuggestion(s)">
+                      采纳并重新生成
+                    </el-button>
+                    <el-button size="small" link @click="ignoreSuggestion(s.index)">暂不需要</el-button>
+                  </div>
+                </div>
+                <div v-if="ignoredSuggestions.length" class="ignored-block">
+                  <el-button link size="small" @click="showIgnored = !showIgnored">
+                    {{ showIgnored ? '收起已忽略' : `已忽略 ${ignoredSuggestions.length} 条` }}
+                  </el-button>
+                  <template v-if="showIgnored">
+                    <div v-for="s in ignoredSuggestions" :key="'ig' + s.index" class="suggest-row ignored">
+                      <el-tag size="small" type="info" effect="plain">{{ s.section || '补充建议' }}</el-tag>
+                      <span class="suggest-text">{{ s.text }}</span>
+                    </div>
+                  </template>
                 </div>
               </template>
             </template>
@@ -172,17 +216,36 @@
         <!-- 模拟面试入口 -->
         <el-tab-pane label="模拟面试" name="interview">
           <div class="entry-box">
-            <div class="entry-title">支持语音与文字作答的多轮模拟面试</div>
+            <div class="entry-title">模拟面试</div>
             <div class="entry-desc">
-              根据目标岗位与你的画像出题、追问；语音作答会自动转为可编辑文字（不保存录音）；
-              结束后从四个维度生成评估，并记录需要补强的薄弱技能。
+              支持实时语音通话与文字作答，多轮追问，结束后按四方面给出评分与改进建议。
             </div>
+            <div class="tip-line">语音仅用于实时识别与播报，不保存录音文件；作答文字用于生成评估。</div>
             <el-button type="primary" @click="goInterview">进入模拟面试</el-button>
-            <div class="tip-line">若浏览器不支持录音或识别失败，可直接输入文本作答。</div>
           </div>
         </el-tab-pane>
       </el-tabs>
     </el-card>
+
+    <el-dialog
+      v-model="applyDialog.visible"
+      :title="applyDialog.isObjective ? '确认新的求职意向' : '补充真实内容'"
+      width="560px"
+    >
+      <div class="apply-hint">{{ applyDialog.hint }}</div>
+      <el-input
+        v-model="applyDialog.text"
+        type="textarea"
+        :rows="4"
+        :placeholder="applyDialog.placeholder"
+      />
+      <template #footer>
+        <el-button @click="applyDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="applyDialog.loading" @click="confirmApplySuggestion">
+          确认并重新生成
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -191,15 +254,20 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  applyResumeSuggestion,
+  getMatchHistory,
   getPortrait,
   getResumeDocument,
   getResumeOverview,
+  ignoreResumeSuggestion,
   listPortraits,
+  listReports,
   optimizeResume,
   pollTask,
   downloadResumeDocument,
   uploadResumeFile,
 } from '../api'
+import { flow } from '../composables/useFlow'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
 
 const route = useRoute()
@@ -220,6 +288,34 @@ const detail = ref(null)
 const documents = ref([])
 const uploading = ref(false)
 const resumeInput = ref(null)
+const diffOpen = ref(true)
+const basisOpen = ref({})
+const showIgnored = ref(false)
+const applyDialog = ref({
+  visible: false,
+  loading: false,
+  isObjective: false,
+  index: -1,
+  section: '',
+  text: '',
+  hint: '',
+  placeholder: '',
+})
+
+const suggestionStates = computed(() => detail.value?.diff?.suggestion_states || {})
+const suggestionList = computed(() =>
+  (detail.value?.diff?.suggestions || []).map((s, index) => ({
+    ...s,
+    index,
+    status: suggestionStates.value[String(index)]?.status || 'pending',
+  }))
+)
+const pendingSuggestions = computed(() =>
+  suggestionList.value.filter((s) => s.status === 'pending')
+)
+const ignoredSuggestions = computed(() =>
+  suggestionList.value.filter((s) => s.status === 'ignored')
+)
 
 const templates = computed(() => overview.value?.templates || [])
 const currentTemplate = computed(() => templates.value.find((t) => t.id === templateId.value))
@@ -283,8 +379,66 @@ const loadDetail = async (docId) => {
   if (!studentId.value) return
   try {
     detail.value = await getResumeDocument(docId, studentId.value)
+    diffOpen.value = true
+    basisOpen.value = {}
+    showIgnored.value = false
   } catch {
     detail.value = null
+  }
+}
+
+const toggleBasis = (index) => {
+  basisOpen.value = { ...basisOpen.value, [index]: !basisOpen.value[index] }
+}
+
+const openApplySuggestion = (s) => {
+  const isObjective = /求职意向|objective/i.test(s.section || '')
+  applyDialog.value = {
+    visible: true,
+    loading: false,
+    isObjective,
+    index: s.index,
+    section: s.section || '',
+    text: isObjective ? (s.text || '') : '',
+    hint: isObjective
+      ? '确认后将把求职意向调整为下面的内容，并重新生成一份新简历（不覆盖原简历）。'
+      : '请填写你确实具备的真实内容；系统会把它写入新简历，并保留原简历不变。',
+    placeholder: isObjective ? '填写确认后的求职意向' : '例如：我确实有 Hive/Spark 课程项目经历，具体做了……',
+  }
+}
+
+const confirmApplySuggestion = async () => {
+  if (!detail.value || applyDialog.value.loading) return
+  const text = (applyDialog.value.text || '').trim()
+  if (!text) {
+    ElMessage.warning(applyDialog.value.isObjective ? '请填写确认后的求职意向' : '请填写你确实具备的真实内容')
+    return
+  }
+  applyDialog.value.loading = true
+  try {
+    const { task_id } = await applyResumeSuggestion(detail.value.id, applyDialog.value.index, {
+      student_id: studentId.value,
+      text,
+    })
+    const res = await pollTask(task_id, () => {})
+    applyDialog.value.visible = false
+    ElMessage.success('已按确认内容生成新的优化简历')
+    await loadOverview()
+    if (res.document_id) await loadDetail(res.document_id)
+  } finally {
+    applyDialog.value.loading = false
+  }
+}
+
+const ignoreSuggestion = async (index) => {
+  if (!detail.value) return
+  try {
+    const updated = await ignoreResumeSuggestion(detail.value.id, index, studentId.value)
+    if (updated?.diff) detail.value = updated
+    else await loadDetail(detail.value.id)
+    ElMessage.success('已忽略这条建议')
+  } catch {
+    // 请求拦截器已提示
   }
 }
 
@@ -293,8 +447,7 @@ const startOptimize = async () => {
   const jobName = jobOptions.value.find((j) => j.job_code === jobCode.value)?.职位名称 || jobCode.value
   try {
     await ElMessageBox.confirm(
-      `将按「${jobName}」与模板「${currentTemplate.value?.name || templateId.value}」改写简历并生成新文件（约 30-60 秒，将消耗一次 AI 生成）。
-只基于原始简历已有事实改写，不编造经历/技能/数字；输出新文件，不覆盖原始简历。`,
+      `将按「${jobName}」与模板「${currentTemplate.value?.name || templateId.value}」改写简历并生成新文件（约 30-60 秒，将消耗一次 AI 生成）。\n只基于原始简历已有事实改写，不编造经历、技能或数字；输出新文件，不覆盖原始简历。`,
       '开始优化简历',
       { type: 'info', confirmButtonText: '确认优化', cancelButtonText: '取消' }
     )
@@ -357,14 +510,32 @@ watch(() => route.query.tab, (t) => {
   if ((t === 'interview' || t === 'resume') && t !== activeTab.value) activeTab.value = t
 })
 
+const resolvePrefillJob = async () => {
+  let code = route.query.job_code || flow.job_code || ''
+  if (!code && studentId.value) {
+    try {
+      const reports = await listReports(studentId.value)
+      const latestReport = (reports.items || [])[0]
+      if (latestReport?.job_code) code = latestReport.job_code
+    } catch { /* 无报告时继续回退 */ }
+  }
+  if (!code && studentId.value) {
+    try {
+      const hist = await getMatchHistory(studentId.value, { limit: 1 })
+      const latestMatch = (hist.items || [])[0]
+      if (latestMatch?.job_code) code = latestMatch.job_code
+    } catch { /* 无匹配历史时保持空 */ }
+  }
+  return code ? String(code) : ''
+}
+
 onMounted(async () => {
   if (route.query.student_id) setCurrentStudent(Number(route.query.student_id))
   if (!studentId.value) return
   searchJobs('')
   await loadOverview()
-  const qJob = route.query.job_code
-  if (qJob) {
-    const code = String(qJob)
+  const code = await resolvePrefillJob()
+  if (code) {
     try {
       const d = await getPortrait(code)
       if (!jobOptions.value.some((it) => it.job_code === code)) {
@@ -399,30 +570,40 @@ onMounted(async () => {
 .status-label { font-weight: 600; color: var(--warm-text); }
 .status-label.warn { color: #b7791f; }
 .status-main { color: var(--warm-text); }
-.status-time, .status-tip { color: var(--warm-text-muted); font-size: 12px; }
-.opt-form { margin-bottom: 4px; }
-.tip-line { font-size: 12.5px; color: var(--warm-text-muted); line-height: 1.8; margin-bottom: 10px; }
+.status-time { color: var(--warm-text-muted); font-size: 12px; }
+.opt-form { margin-bottom: 12px; }
+.tip-line { font-size: 13px; color: var(--warm-text-muted); line-height: 1.7; margin-bottom: 10px; }
 .opt-progress { margin: 10px 0 14px; }
 .opt-stage { font-size: 12px; color: var(--warm-text-muted); }
 .result-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 16px 0 8px; flex-wrap: wrap; }
-.result-title { font-weight: 600; color: var(--warm-text); }
-.result-meta { font-size: 12.5px; color: var(--warm-text-muted); margin-top: 4px; }
+.result-title { font-size: 16px; font-weight: 600; color: var(--warm-text); }
+.result-meta { font-size: 13px; color: var(--warm-text-muted); margin-top: 4px; }
 .stat-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .sec-title { margin: 14px 0 8px; color: var(--warm-text); font-weight: 600; }
+.sec-head-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sec-head-row .sec-title { margin-bottom: 8px; }
 .diff-card { border: 1px solid var(--glass-border, #e5e7eb); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
-.diff-item-id { font-size: 11px; color: #a0a6af; margin-bottom: 4px; }
-.diff-original, .diff-new { font-size: 13px; line-height: 1.7; color: var(--warm-text-secondary); }
-.diff-original { color: var(--warm-text-muted); }
+.diff-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.diff-item-id { font-size: 13px; color: var(--warm-text-muted); flex: 1; }
+.diff-original, .diff-new { font-size: 14px; line-height: 1.75; color: var(--warm-text-secondary); }
+.diff-original { color: var(--warm-text-secondary); }
 .diff-new { color: var(--warm-text); margin-top: 4px; }
-.diff-tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 999px; background: #f2f3f5; color: var(--warm-text-muted); margin-right: 6px; }
+.diff-tag { display: inline-block; font-size: 12px; padding: 0 6px; border-radius: 999px; background: #f2f3f5; color: var(--warm-text-muted); margin-right: 6px; }
 .diff-tag.new { background: #e9f4ec; color: #3f9d5c; }
-.diff-reason, .diff-quote { font-size: 12px; color: var(--warm-text-muted); margin-top: 4px; line-height: 1.7; }
+.diff-basis { margin-top: 4px; }
+.diff-reason, .diff-quote { font-size: 13px; color: var(--warm-text-muted); margin-top: 4px; line-height: 1.7; }
 .quote-chip { margin-right: 4px; }
 .reject-alert { margin-bottom: 8px; }
-.suggest-row { display: flex; align-items: baseline; gap: 8px; padding: 5px 0; border-bottom: 1px dashed #eef0f2; font-size: 13px; }
-.suggest-text { color: var(--warm-text); }
-.suggest-reason { color: var(--warm-text-muted); font-size: 12px; }
+.suggest-hint { font-size: 13px; color: var(--warm-text-muted); line-height: 1.7; margin-bottom: 8px; }
+.suggest-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px dashed #eef0f2; font-size: 13px; }
+.suggest-row.ignored { opacity: 0.75; }
+.suggest-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.suggest-text { color: var(--warm-text); line-height: 1.7; }
+.suggest-reason { color: var(--warm-text-muted); font-size: 13px; line-height: 1.6; }
+.suggest-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.ignored-block { margin-top: 8px; }
+.apply-hint { font-size: 13px; color: var(--warm-text-muted); line-height: 1.7; margin-bottom: 8px; }
 .entry-box { padding: 16px 4px; }
 .entry-title { font-size: 15px; font-weight: 600; color: var(--warm-text); margin-bottom: 6px; }
-.entry-desc { font-size: 13px; color: var(--warm-text-muted); line-height: 1.8; margin-bottom: 14px; }
+.entry-desc { font-size: 13px; color: var(--warm-text-muted); line-height: 1.7; margin-bottom: 12px; }
 </style>

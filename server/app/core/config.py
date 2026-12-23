@@ -158,7 +158,7 @@ def validate_config() -> list[str]:
     if not get_env("DASHSCOPE_API_KEY"):
         warnings.append("未配置 DASHSCOPE_API_KEY：降级模型与语音/嵌入能力不可用")
     if not get_env("APP_SECRET"):
-        warnings.append("未配置 APP_SECRET：实时语音票据使用进程内临时密钥（重启失效，多 worker 不可共享）")
+        warnings.append("未配置 APP_SECRET：已自动使用 data/.app_secret 持久化密钥（建议显式配置以便多端共享）")
     if not [p for p in load_llm_providers() if get_env(p["key_env"])]:
         warnings.append("当前没有任何可用的 LLM Provider 密钥：依赖大模型的接口会报错")
     return warnings

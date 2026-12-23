@@ -605,14 +605,72 @@ def render_resume_docx(template_id: str, content: ResumeContent) -> bytes:
 # ---------- 任务主体 ----------
 
 
+def _apply_confirmed_changes(
+    content: ResumeContent,
+    changes: list[dict],
+    objective_override: str | None,
+    confirmed_supplements: list[dict] | None,
+) -> None:
+    """把用户确认的新意向/补充事实确定性写入新简历（来源标记 user_confirmed）。"""
+    if objective_override:
+        old_obj = content.objective or ""
+        new_obj = str(objective_override).strip()
+        if new_obj and new_obj != old_obj:
+            content.objective = new_obj
+            changes.insert(0, {
+                "item_id": "objective",
+                "original": old_obj,
+                "rewritten": new_obj,
+                "source_quotes": [],
+                "reason": "用户确认调整求职意向",
+                "user_confirmed": True,
+            })
+    for idx, sup in enumerate(confirmed_supplements or []):
+        section = str((sup or {}).get("section") or "")
+        text = str((sup or {}).get("text") or "").strip()
+        if not text:
+            continue
+        item_id = f"user_confirmed.{idx}"
+        if "技能" in section or "skills" in section.lower():
+            content.skills.append(text)
+            label = "用户确认补充技能"
+        elif "项目" in section or "projects" in section.lower():
+            content.projects.append(ResumeBlock(heading="补充项目经历", bullets=[text]))
+            label = "用户确认补充项目经历"
+        elif "实习" in section or "internship" in section.lower():
+            content.internships.append(ResumeBlock(heading="补充实习经历", bullets=[text]))
+            label = "用户确认补充实习经历"
+        elif "证书" in section or "cert" in section.lower():
+            content.certificates.append(text)
+            label = "用户确认补充证书"
+        else:
+            content.other.append(text)
+            label = "用户确认补充内容"
+        changes.append({
+            "item_id": item_id,
+            "original": "",
+            "rewritten": text,
+            "source_quotes": [],
+            "reason": label,
+            "user_confirmed": True,
+        })
+
+
 def run_optimize_task(
     student_id: int,
     job_code: str,
     template_id: str,
     source_upload_id: int | None = None,
     progress=None,
+    objective_override: str | None = None,
+    confirmed_supplements: list[dict] | None = None,
+    accepted_from: dict | None = None,
 ) -> dict:
-    """简历优化异步任务主体：解析 → LLM 改写 → 事实校验 → 渲染 → 落库。"""
+    """简历优化异步任务主体：解析 → LLM 改写 → 事实校验 → 渲染 → 落库。
+
+    objective_override / confirmed_supplements：用户采纳建议后确认的新意向或真实补充，
+    由用户显式确认后写入新简历（不覆盖原简历），并在 diff 中标记 user_confirmed。
+    """
     _progress = progress or (lambda p, s="": None)
     tpl = get_template(template_id)
     _progress(8, "读取原始简历")
@@ -638,6 +696,7 @@ def run_optimize_task(
     )
     _progress(65, "核对改写是否有原文依据")
     new_content, changes, rejected, suggestions = validate_rewrite_plan(plan, original_text, content)
+    _apply_confirmed_changes(new_content, changes, objective_override, confirmed_supplements)
     _progress(80, "生成 Word 文档")
     doc_bytes = render_resume_docx(template_id, new_content)
     out_dir = RESUME_DIR / str(int(student_id))
@@ -654,6 +713,8 @@ def run_optimize_task(
         "rejected": rejected,
         "suggestions": suggestions,
     }
+    if accepted_from:
+        diff["accepted_from"] = accepted_from
     try:
         doc_id = save_resume_document(
             student_id, job_code, template_id, upload["id"], out_path, diff

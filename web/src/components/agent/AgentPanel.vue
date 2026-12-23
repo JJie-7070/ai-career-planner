@@ -38,9 +38,14 @@
     <div class="ap-body">
       <div ref="flowEl" class="ap-flow" @click="onMsgClick" @scroll.passive="onFlowScroll">
         <div class="ap-flow-inner">
-          <div v-if="!messages.length" class="ap-empty">
-            <div class="ap-empty-title">今天想规划什么？</div>
-            <div class="ap-empty-desc">对我说目标即可，例如“帮我匹配 Java 岗”“把最合适的岗位生成报告”。每个写操作都会先征求你的确认。</div>
+          <div v-if="!ready" class="ap-loading">正在加载对话…</div>
+          <div v-else-if="!messages.length" class="ap-empty">
+            <div class="ap-empty-title">{{ studentId ? '今天想规划什么？' : '先创建画像，或直接问我' }}</div>
+            <div class="ap-empty-desc">
+              {{ studentId
+                ? '对我说目标即可，例如“帮我匹配 Java 岗”“把最合适的岗位生成报告”。'
+                : '还没有画像档案。可以到「我的画像」上传简历或填写表单，也可以直接问平台怎么用。' }}
+            </div>
           </div>
           <AgentMessage
             v-for="(m, i) in messages"
@@ -82,11 +87,18 @@
         <div class="ap-composer-foot">
           <div class="ap-quick-chips">
             <span class="ap-chip-lbl">快捷</span>
-            <span class="ap-chip" @click="$router.push('/match')">发起匹配</span>
-            <span class="ap-chip" @click="$router.push('/reports')">生成报告</span>
-            <span class="ap-chip" @click="$router.push('/explore')">探方向</span>
-            <span class="ap-chip" @click="fill('帮我匹配 Java 岗')">匹配 Java 岗</span>
-            <span class="ap-chip" @click="fill('我不知道自己能投什么方向')">方向推荐</span>
+            <template v-if="!studentId">
+              <span class="ap-chip" @click="$router.push('/student')">去我的画像</span>
+              <span class="ap-chip" @click="fill('怎么生成画像？')">怎么生成画像</span>
+              <span class="ap-chip" @click="fill('这个平台怎么用？')">平台怎么用</span>
+            </template>
+            <template v-else>
+              <span class="ap-chip" @click="$router.push('/match')">发起匹配</span>
+              <span class="ap-chip" @click="$router.push('/reports')">生成报告</span>
+              <span class="ap-chip" @click="$router.push('/explore')">探方向</span>
+              <span class="ap-chip" @click="fill('帮我匹配 Java 岗')">匹配 Java 岗</span>
+              <span class="ap-chip" @click="fill('我不知道自己能投什么方向')">方向推荐</span>
+            </template>
           </div>
           <div class="ap-composer-actions">
             <span class="ap-key-hint">Enter 发送 · Shift+Enter 换行</span>
@@ -142,6 +154,7 @@ const router = useRouter()
 const messages = ref([])
 const draft = ref('')
 const sending = ref(false)
+const ready = ref(false)
 // 全局当前会话 ID（侧边栏高亮与 AgentPanel 渲染共用同一个 ref）
 const sessionId = activeSessionId
 // 已加载渲染的会话 ID（switch 指令据此判断是否需要重放历史）
@@ -376,10 +389,6 @@ const stopGenerating = () => {
 const send = async () => {
   const text = draft.value.trim()
   if (!text || sending.value) return
-  if (!props.studentId) {
-    push({ kind: 'error', text: '请先在顶部选择学生' })
-    return
-  }
   draft.value = ''
   autoScroll.value = true
   push({ kind: 'user', text })
@@ -454,6 +463,7 @@ watch(() => props.studentId, () => {
   sessionTitle.value = ''
   cancelTitleEdit()
   loadedSessionId.value = null
+  ready.value = true
   setActiveSession(null)
 })
 
@@ -486,26 +496,30 @@ onBeforeUnmount(() => {
 })
 
 onMounted(async () => {
-  // 挂载前侧边栏已发出的切换指令优先消费（跨页面点击历史 → 跳回工作台）
-  if (sessionAction.value) {
-    await applySessionAction(sessionAction.value)
-    return
-  }
-  // 会话恢复：localStorage 的会话必须属于当前学生（列表校验），防止串学生恢复
-  if (!props.studentId) return
-  const saved = Number(localStorage.getItem('agent_session_id') || 0)
   try {
-    const data = await agentSessions(props.studentId)
-    const items = data.items || []
-    if (saved && items.some((i) => i.id === saved)) {
-      await loadHistory(saved)
-    } else {
+    // 挂载前侧边栏已发出的切换指令优先消费（跨页面点击历史 → 跳回工作台）
+    if (sessionAction.value) {
+      await applySessionAction(sessionAction.value)
+      return
+    }
+    // 会话恢复：localStorage 的会话必须属于当前学生（列表校验），防止串学生恢复
+    if (!props.studentId) return
+    const saved = Number(localStorage.getItem('agent_session_id') || 0)
+    try {
+      const data = await agentSessions(props.studentId)
+      const items = data.items || []
+      if (saved && items.some((i) => i.id === saved)) {
+        await loadHistory(saved)
+      } else {
+        setActiveSession(null)
+        sessionTitle.value = ''
+      }
+    } catch {
       setActiveSession(null)
       sessionTitle.value = ''
     }
-  } catch {
-    setActiveSession(null)
-    sessionTitle.value = ''
+  } finally {
+    ready.value = true
   }
 })
 </script>
@@ -577,6 +591,12 @@ onMounted(async () => {
   margin: 0 auto;
   padding: 18px 24px 12px;
 }
+.ap-loading {
+  text-align: center;
+  color: var(--warm-text-muted);
+  font-size: 13px;
+  padding: 72px 0 0;
+}
 .ap-empty {
   max-width: 460px;
   margin: 72px auto 0;
@@ -594,7 +614,7 @@ onMounted(async () => {
 .ap-empty-desc { line-height: 1.9; }
 
 /* 消息气泡/任务卡样式随渲染子组件 AgentMessage.vue 拆分，此处仅保留面板级样式 */
-.ap-typing { font-size: 12.5px; color: var(--warm-text-muted); padding: 4px 0 8px; }
+.ap-typing { font-size: 13px; color: var(--warm-text-muted); padding: 4px 0 8px; }
 
 /* 回到底部悬浮按钮 */
 .ap-jump-bottom {
@@ -671,7 +691,7 @@ onMounted(async () => {
   flex-wrap: wrap;
   min-width: 0;
 }
-.ap-chip-lbl { font-size: 11.5px; color: #a0a6af; }
+.ap-chip-lbl { font-size: 12px; color: #667085; }
 .ap-chip {
   font-size: 12px;
   line-height: 20px;
@@ -685,7 +705,7 @@ onMounted(async () => {
 }
 .ap-chip:hover { background: #e9ebee; color: var(--warm-text); }
 .ap-composer-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.ap-key-hint { font-size: 11px; color: #a0a6af; white-space: nowrap; }
+.ap-key-hint { font-size: 12px; color: #667085; white-space: nowrap; }
 .ap-send-btn {
   width: 34px;
   height: 34px;

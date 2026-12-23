@@ -83,7 +83,7 @@ class TestSyncProfile:
             archived = conn.execute(
                 "SELECT COUNT(*) FROM profile_history WHERE student_id = ?", (student_id,)
             ).fetchone()[0]
-            assert archived == 1  # 仍存档一次（同步前状态）
+            assert archived == 0  # 技能已存在时不写空变更、不产生重复历史
         finally:
             conn.close()
 

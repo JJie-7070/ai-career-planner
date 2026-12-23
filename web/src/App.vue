@@ -71,6 +71,16 @@
           </div>
         </div>
 
+        <div class="side-guide">
+          <span class="side-guide-label">助手提示</span>
+          <el-switch
+            :model-value="guideEnabled"
+            size="small"
+            aria-label="助手提示开关"
+            @change="setGuideEnabled"
+          />
+        </div>
+
         <div class="auth-box">
           <template v-if="authState.user">
             <span class="auth-user" :title="authState.user.username">{{ authState.user.username }}</span>
@@ -78,8 +88,6 @@
           </template>
           <el-button v-else link size="small" @click="openAuth('login')">登录 / 注册</el-button>
         </div>
-
-        <div class="aside-foot">大学生职业规划智能体</div>
       </el-aside>
 
       <el-container class="main-wrap" direction="vertical">
@@ -95,6 +103,8 @@
         </el-main>
       </el-container>
     </el-container>
+
+    <GuideAssistant />
 
     <!-- 最小用户体系：登录/注册（登录后创建的档案仅自己可见） -->
     <el-dialog v-model="authDialog" :title="authMode === 'login' ? '登录' : '注册'" width="380px" append-to-body>
@@ -113,7 +123,7 @@
           />
         </el-form-item>
       </el-form>
-      <div class="auth-hint">登录后新创建的画像档案仅当前账号可见；不登录也可继续本地演示。</div>
+      <div class="auth-hint">登录后新创建的画像档案仅当前账号可见。</div>
       <template #footer>
         <div class="auth-foot">
           <el-button link type="primary" @click="authMode = authMode === 'login' ? 'register' : 'login'">
@@ -139,8 +149,10 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import FlowSteps from './components/FlowSteps.vue'
-import { agentDeleteSession, agentSessions, authLogin, authRegister, listStudents } from './api'
+import GuideAssistant from './components/guide/GuideAssistant.vue'
+import { agentDeleteSession, agentSessions, authLogin, authMe, authRegister, listStudents } from './api'
 import { authState, clearAuth, setAuth } from './composables/useAuth'
+import { useGuideAssistant } from './composables/useGuideAssistant'
 import { currentStudentId, reconcileStudentList } from './composables/useStudent'
 import {
   activeSessionId,
@@ -152,6 +164,7 @@ import {
 
 const route = useRoute()
 const router = useRouter()
+const { enabled: guideEnabled, setGuideEnabled } = useGuideAssistant()
 const showFlowSteps = computed(() =>
   ['student', 'explore', 'match', 'reports', 'prep', 'plan'].includes(route.name)
 )
@@ -224,8 +237,16 @@ const loadSessions = async () => {
   }
 }
 
-// 启动先用学生列表校验本地当前学生，避免失效 ID 先发请求触发 404 提示
+// 启动先校验登录令牌，再用学生列表校验本地当前学生，避免“界面已登录但后端按匿名处理”
 onMounted(async () => {
+  if (authState.token) {
+    try {
+      const me = await authMe()
+      authState.user = { id: me.id, username: me.username }
+    } catch {
+      clearAuth()
+    }
+  }
   try {
     const data = await listStudents()
     reconcileStudentList(data.items || [])
@@ -359,9 +380,9 @@ body { background: #fff; }
   padding: 10px 10px 6px;
 }
 .hist-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 6px; }
-.hist-title { font-size: 12px; color: #86909c; font-weight: 600; }
+.hist-title { font-size: 12px; color: #667085; font-weight: 600; }
 .hist-search { margin-bottom: 6px; }
-.hist-group { font-size: 11px; color: #a0a6af; padding: 6px 8px 2px; }
+.hist-group { font-size: 12px; color: #667085; padding: 6px 8px 2px; }
 .hist-list { flex: 1; min-height: 0; overflow-y: auto; }
 .hist-item {
   position: relative;
@@ -382,11 +403,11 @@ body { background: #fff; }
   text-overflow: ellipsis;
   padding-right: 18px;
 }
-.hist-meta { display: flex; align-items: center; gap: 4px; font-size: 11px; color: #86909c; margin-top: 2px; }
-.hist-status { font-size: 10px; border-radius: 999px; padding: 0 5px; line-height: 15px; }
+.hist-meta { display: flex; align-items: center; gap: 4px; font-size: 12px; color: #667085; margin-top: 2px; }
+.hist-status { font-size: 12px; border-radius: 999px; padding: 0 6px; line-height: 16px; }
 .hist-status.awaiting_confirm { background: #fdf2f2; color: #c2554f; }
 .hist-status.running { background: #eef4fd; color: #4a7fd0; }
-.hist-status.error { background: #f2f3f5; color: #86909c; }
+.hist-status.error { background: #f2f3f5; color: #667085; }
 .hist-del {
   position: absolute;
   right: 6px;
@@ -398,15 +419,26 @@ body { background: #fff; }
 }
 .hist-item:hover .hist-del { opacity: 1; }
 .hist-del:hover { color: #f56c6c !important; }
-.hist-empty { font-size: 12px; color: #86909c; padding: 8px; }
+.hist-empty { font-size: 12px; color: #667085; padding: 8px; }
 
+.side-guide {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px 0;
+  font-size: 12px;
+  color: #4e5969;
+}
+.side-guide-label { white-space: nowrap; }
 .auth-box {
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 8px 12px 0;
+  padding: 8px 12px 12px;
   font-size: 12px;
   color: #4e5969;
 }
@@ -416,16 +448,9 @@ body { background: #fff; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.auth-hint { font-size: 12px; color: #86909c; line-height: 1.7; margin-top: 4px; }
+.auth-hint { font-size: 12px; color: #667085; line-height: 1.7; margin-top: 4px; }
 .auth-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .auth-foot-right { display: inline-flex; gap: 8px; }
-.aside-foot {
-  flex-shrink: 0;
-  padding: 10px 14px 14px;
-  text-align: center;
-  font-size: 12px;
-  color: #86909c;
-}
 
 .main-wrap { flex-direction: column; background: transparent; min-width: 0; min-height: 0; }
 
@@ -458,13 +483,14 @@ body { background: #fff; }
 /* ---- 窄屏适配（M8：≥平板 768px 优先，更窄降级可用） ---- */
 @media (max-width: 992px) {
   .aside { width: 64px !important; }
-  .logo span,
-  .aside-foot { display: none; }
+  .logo span { display: none; }
   .logo { padding: 0 8px; }
   .menu .el-menu-item { margin: 4px 6px; padding: 0 12px !important; min-width: 0; }
   .menu .el-menu-item span { display: none; }
   /* 历史会话与账号区依赖文字布局，窄屏折叠时隐藏 */
   .hist { display: none; }
   .auth-box { display: none; }
+  .side-guide { justify-content: center; padding: 8px 0 0; }
+  .side-guide-label { display: none; }
 }
 </style>

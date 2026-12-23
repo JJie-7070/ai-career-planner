@@ -28,7 +28,7 @@ const router = useRouter()
 const steps = [
   { name: 'student', path: '/student', title: '我的画像', desc: '上传/更新画像' },
   { name: 'explore', path: '/explore', title: '探方向', desc: '方向推荐与市场需求' },
-  { name: 'match', path: '/match', title: '人岗匹配', desc: '四维评分与证据链', need: '学生画像' },
+  { name: 'match', path: '/match', title: '人岗匹配', desc: '四方面评分与依据', need: '学生画像' },
   { name: 'reports', path: '/reports', title: '生涯报告', desc: '目标路径与行动计划', need: '学生画像 + 人岗匹配' },
   { name: 'prep', path: '/prep', title: '求职准备', desc: '简历优化与模拟面试' },
   { name: 'plan', path: '/plan', title: '成长计划', desc: '补技能与复测' },
