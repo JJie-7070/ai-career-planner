@@ -355,6 +355,9 @@ function handleEvent(e) {
     // 失败优先判定：任何卡型在 status=error 时都展示错误，避免渲染空结果卡
     if (e.payload?.status === 'error') {
       push({ kind: 'error', text: `任务失败：${e.payload.detail || '未知错误'}` })
+    } else if (e.payload?.status === 'ambiguous') {
+      // 多候选岗位：优先于具体卡型渲染，避免被空结果卡吞掉候选选择
+      push({ kind: 'ambiguous', payload: e.payload })
     } else if (cardType === 'navigate') {
       // 带参路由跳转（如 /match?match_id=N）：直接定位证据链页面
       finalizeStream()
@@ -385,8 +388,6 @@ function handleEvent(e) {
       }
     } else if (cardType === 'plan') {
       push({ kind: 'plan', payload: e.payload })
-    } else if (e.payload.status === 'ambiguous') {
-      push({ kind: 'ambiguous', payload: e.payload })
     }
     emit('refresh', e)
   } else if (e.type === 'need_confirmation') {

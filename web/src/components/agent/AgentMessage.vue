@@ -85,7 +85,7 @@
   <div v-else-if="m.kind === 'plan'" class="ap-card">
     <div class="tc-head">成长计划<span class="tc-state ok">完成</span></div>
     <div class="tc-row">
-      <span class="k">{{ m.payload.标题 || '成长计划' }}</span>
+      <span class="k">{{ planTitle(m.payload.标题) || '成长计划' }}</span>
       <span class="v">{{ m.payload.岗位 || '' }}</span>
     </div>
     <div class="tc-row" v-if="m.payload.任务标题">
@@ -184,7 +184,7 @@
 <script setup>
 // Agent 消息渲染子组件：纯展示 + 将用户操作以事件上抛（确认/快捷操作/选择岗位）。
 import { useRouter } from 'vue-router'
-import { confirmDesc, confirmName, formatArgs, renderMd, routeLabel } from './agentFormat'
+import { confirmDesc, confirmName, formatArgs, planTitle, renderMd, routeLabel } from './agentFormat'
 
 defineProps({
   m: { type: Object, required: true },

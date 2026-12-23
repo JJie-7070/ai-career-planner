@@ -27,7 +27,7 @@ from server.app.services.task_runner import submit_task
 from server.app.core.db import get_conn
 from server.app.core.db import ensure_agent_tables, ensure_learning_tables, ensure_match_results_table
 from server.app.services.learning_plan import growth_series, last_profile_updated
-from server.app.services.resume_store import commit_resume_upload, delete_resume_by_student, stage_resume_file
+from server.app.services.resume_store import delete_resume_by_student, stage_resume_file
 
 router = APIRouter(prefix="/api/students", tags=["students"])
 

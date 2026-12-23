@@ -69,6 +69,10 @@ export const formatArgs = (args) => {
     parts.push(`类型：${args.mode === 'general' ? '综合面' : '技术面'}`)
   }
   if (args?.weekly_hours) parts.push(`每周：${args.weekly_hours} 小时`)
+  if (args?.task_id) {
+    const label = String(args.title || args['事项'] || `#${args.task_id}`).trim()
+    parts.push(`任务：${label.length > 20 ? label.slice(0, 20) + '…' : label}`)
+  }
   if (args?.text) {
     const t = String(args.text).trim()
     parts.push(`补充内容：${t.length > 40 ? t.slice(0, 40) + '…' : t}`)
@@ -76,6 +80,13 @@ export const formatArgs = (args) => {
   if (args?.status) parts.push(`状态：${args.status === 'done' ? '标记完成' : '改回未完成'}`)
   return parts.join(' ｜ ')
 }
+
+// 计划标题展示净化：剥离生成时附加的来源后缀（如"（来自匹配短板）"）与旧的小时数后缀
+export const planTitle = (title) =>
+  String(title || '')
+    .replace(/（每周约[^）]*小时）/g, '')
+    .replace(/（来自[^）]*）/g, '')
+    .trim()
 
 // 流式预览隐藏尾部的【后续操作】JSON 块，避免用户看到原始协议内容闪现
 export const FOLLOWUP_START = '【后续操作】'

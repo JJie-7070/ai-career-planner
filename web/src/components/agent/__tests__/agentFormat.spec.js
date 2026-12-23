@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { cleanCode, confirmDesc, formatArgs, renderMd, routeLabel, stripStreamTail, toolLabel } from '../agentFormat'
+import { cleanCode, confirmDesc, formatArgs, planTitle, renderMd, routeLabel, stripStreamTail, toolLabel } from '../agentFormat'
 
 describe('agentFormat', () => {
   it('stripStreamTail 隐藏尾部后续操作块与部分前缀', () => {
@@ -24,6 +24,16 @@ describe('agentFormat', () => {
     expect(formatArgs({ job_keyword: 'Java', weekly_hours: 12 })).toContain('每周：12 小时')
     expect(formatArgs({ text: '我熟悉 Docker，做过课程项目' })).toContain('补充内容：')
     expect(formatArgs({ mode: 'new' })).toBe('')
+    expect(formatArgs({ task_id: 9, title: '补齐 MySQL 索引', status: 'done' }))
+      .toContain('任务：补齐 MySQL 索引')
+    expect(formatArgs({ task_id: 9, 事项: '这是非常非常长的一段任务说明文字用于验证截断展示效果' }))
+      .toContain('任务：')
+  })
+
+  it('planTitle 剥离来源与小时数后缀', () => {
+    expect(planTitle('Java 后端方向成长计划（来自匹配短板）')).toBe('Java 后端方向成长计划')
+    expect(planTitle('前端成长计划（每周约 10 小时）（来自报告行动计划）')).toBe('前端成长计划')
+    expect(planTitle('')).toBe('')
   })
 
   it('cleanCode 去除内部岗位编码与工具名', () => {

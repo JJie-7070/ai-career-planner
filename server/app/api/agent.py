@@ -129,8 +129,10 @@ async def upload_resume_attachment(
         session = _get_session(session_id)
         if session is None:
             raise HTTPException(status_code=404, detail=f"会话不存在：{session_id}")
-        _assert_session_user(session, user)
     target_student = student_id if student_id is not None else (session.get("student_id") if session else None)
+    if session is not None:
+        # 统一走会话归属校验（用户归属 + 会话学生归属 + 请求 student_id 与会话一致）
+        _assert_session_owner(session, target_student, user)
     if target_student is not None:
         if target_student <= 0:
             raise HTTPException(status_code=400, detail="student_id 非法")
@@ -138,21 +140,8 @@ async def upload_resume_attachment(
     if mode == "update":
         if not target_student:
             raise HTTPException(status_code=400, detail="更新当前画像需要指定当前学生")
-    if session is None:
-        session_id = _new_session(target_student, user_id=uid)
-    elif session.get("student_id") is None and target_student is not None:
-        conn = get_conn()
-        try:
-            ensure_agent_tables(conn)
-            conn.execute(
-                "UPDATE agent_sessions SET student_id = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
-                (int(target_student), int(session_id)),
-            )
-            conn.commit()
-        finally:
-            conn.close()
 
-    data = await file.read()
+    data = await file.read(MAX_ATTACHMENT_BYTES + 1)
     if len(data) == 0:
         raise HTTPException(status_code=400, detail="上传文件为空")
     if len(data) > MAX_ATTACHMENT_BYTES:
@@ -162,16 +151,35 @@ async def upload_resume_attachment(
         resume_text = parse_resume(filename, data)
     except ResumeParseError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+    # 文件校验通过后再落库会话与暂存文件，避免解析失败留下空会话或孤儿文件
     staged = stage_resume_file(filename, data)
-    attachment = create_attachment(
-        session_id=session_id,
-        user_id=uid,
-        file_name=filename,
-        staged_path=staged,
-        text=resume_text,
-        mode=mode,
-        student_id=target_student or 0,
-    )
+    try:
+        if session is None:
+            session_id = _new_session(target_student, user_id=uid)
+        elif session.get("student_id") is None and target_student is not None:
+            conn = get_conn()
+            try:
+                ensure_agent_tables(conn)
+                conn.execute(
+                    "UPDATE agent_sessions SET student_id = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
+                    (int(target_student), int(session_id)),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        attachment = create_attachment(
+            session_id=session_id,
+            user_id=uid,
+            file_name=filename,
+            staged_path=staged,
+            text=resume_text,
+            mode=mode,
+            student_id=target_student or 0,
+        )
+    except Exception:
+        staged.unlink(missing_ok=True)
+        raise
     return {
         "attachment_id": attachment["id"],
         "session_id": session_id,

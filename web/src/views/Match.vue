@@ -641,8 +641,9 @@ onMounted(async () => {
       matchPrefill = matchRecord
     } catch { /* 无效 match_id 忽略，走默认流程 */ }
   }
-  // 前置提醒（不拦截页面）：优先路由深链 → 流程状态 → 全局当前学生 → 唯一画像兜底
-  const savedSid = Number(flow.student_id || currentStudentId.value || students.value[0]?.student_id || 0)
+  // 前置提醒（不拦截页面）：优先路由深链 → 流程状态 → 全局当前学生 → 仅有一份画像时兜底
+  const onlyStudentId = students.value.length === 1 ? students.value[0]?.student_id : 0
+  const savedSid = Number(flow.student_id || currentStudentId.value || onlyStudentId || 0)
   if (!savedSid && !matchPrefill) {
     showPrereqDialog('尚未生成学生画像，请先上传简历或填写信息', '/student', '前往学生画像')
   } else {

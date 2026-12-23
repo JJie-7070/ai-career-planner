@@ -857,9 +857,10 @@ onMounted(async () => {
   } catch {
     students.value = []
   }
-  // 前置提醒（非阻塞）：优先路由 query → 流程状态 → 全局当前学生 → 唯一画像兜底
+  // 前置提醒（非阻塞）：优先路由 query → 流程状态 → 全局当前学生 → 仅有一份画像时兜底
+  const onlyStudentId = students.value.length === 1 ? students.value[0]?.student_id : 0
   const savedSid = Number(
-    route.query.student_id || flow.student_id || currentStudentId.value || students.value[0]?.student_id || 0
+    route.query.student_id || flow.student_id || currentStudentId.value || onlyStudentId || 0
   )
   if (!savedSid) {
     prereqHint.value = { message: '生成生涯报告需要先完成学生画像，请上传简历或填写信息', path: '/student', label: '前往学生画像' }

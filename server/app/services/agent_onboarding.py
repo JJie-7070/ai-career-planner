@@ -5,6 +5,7 @@ from pathlib import Path
 
 from server.app.core.db import db_conn, get_conn
 from server.app.services.agent_attachments import (
+    claim_attachment,
     cleanup_attachment_file,
     get_attachment,
     mark_attachment,
@@ -50,7 +51,7 @@ def run_attachment_profile_task(attachment_id: int, progress) -> dict:
     attachment = get_attachment(attachment_id)
     if attachment is None:
         raise ValueError(f"附件不存在：{attachment_id}")
-    if attachment.get("status") != "staged":
+    if not claim_attachment(attachment_id):
         raise ValueError("该简历附件已处理或已失效，请重新上传")
     staged = Path(attachment["file_path"])
     if not staged.exists():

@@ -422,7 +422,7 @@ const newTaskText = ref('')
 const fileInput = ref(null)
 const editPlanVisible = ref(false)
 const savingPlan = ref(false)
-const planEdit = reactive({ id: null, title: '', weekly_hours: 10 })
+const planEdit = reactive({ id: null, title: '', weekly_hours: 10, sourceTag: '' })
 const editTaskVisible = ref(false)
 const savingTask = ref(false)
 const taskEdit = reactive({
@@ -735,9 +735,16 @@ const onPlanCommand = (command, plan) => {
   else if (command === 'regenerate') regeneratePlan(plan)
 }
 
+// 生成时附加的来源后缀（"（来自匹配短板）"）属审计留痕：编辑时只展示净化标题，保存时原样回拼
+const extractPlanSourceTag = (title) => {
+  const m = String(title || '').match(/（来自[^）]*）\s*$/)
+  return m ? m[0] : ''
+}
+
 const openEditPlan = (plan) => {
   planEdit.id = plan.id
-  planEdit.title = plan.title || ''
+  planEdit.sourceTag = extractPlanSourceTag(plan.title)
+  planEdit.title = formatPlanTitle(plan.title)
   planEdit.weekly_hours = Number(plan.weekly_hours) || 10
   editPlanVisible.value = true
 }
@@ -746,8 +753,10 @@ const saveEditPlan = async () => {
   if (!planEdit.id || savingPlan.value) return
   savingPlan.value = true
   try {
+    const suffix = planEdit.sourceTag || ''
+    const base = String(planEdit.title || '').trim().slice(0, Math.max(1, 60 - suffix.length))
     await updatePlan(planEdit.id, {
-      title: planEdit.title,
+      title: base + suffix,
       weekly_hours: planEdit.weekly_hours,
     })
     editPlanVisible.value = false

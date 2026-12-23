@@ -10,6 +10,7 @@
 """
 
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass
 from typing import Callable
@@ -59,6 +60,8 @@ from server.app.services.report import (
 )
 from server.app.services.resume_store import latest_upload
 from server.app.services.task_runner import submit_task_detached
+
+logger = logging.getLogger(__name__)
 
 
 class ToolError(RuntimeError):
@@ -791,8 +794,9 @@ def h_update_profile_text(args: ProfileTextArgs, ctx: AgentContext, emit) -> dic
         res = supplement_profile_from_text(sid, args.text)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise ToolError(f"补充内容抽取失败：{exc}") from exc
+    except Exception:  # noqa: BLE001 底层异常不直出给模型/用户，仅记录日志
+        logger.exception("画像文字补充抽取失败 student_id=%s", sid)
+        raise ToolError("补充内容抽取失败，请稍后重试") from None
     action = "补充画像" if res.get("updated") else "画像未变更"
     extra = {
         k: res.get(k)
@@ -878,7 +882,13 @@ def h_regenerate_plan(args: PlanRegenerateArgs, ctx: AgentContext, emit) -> dict
         if not fallback_skills:
             fallback_skills = [str(t.get("事项") or "")[:60] for t in (plan.get("任务") or []) if t.get("事项")][:8]
         if plan.get("job_code"):
-            job = _resolve_job(plan["job_code"], "")
+            try:
+                job = _resolve_job(plan["job_code"], "")
+            except ToolError:
+                # 原岗位画像缺失时回退到调用参数里的岗位线索，避免无谓失败
+                if not (args.job_code or args.job_keyword):
+                    raise
+                job = _resolve_job(args.job_code, args.job_keyword)
         else:
             job = _resolve_job(args.job_code, args.job_keyword)
     else:

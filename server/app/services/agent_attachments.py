@@ -72,6 +72,20 @@ def get_attachment(attachment_id: int) -> dict | None:
     return _row_to_dict(row)
 
 
+def claim_attachment(attachment_id: int) -> bool:
+    """原子占用附件（staged → processing）：并发或重试请求只有一个能抢到。"""
+    with db_conn() as conn:
+        from server.app.core.db import ensure_agent_tables
+
+        ensure_agent_tables(conn)
+        cur = conn.execute(
+            "UPDATE agent_attachments SET status = 'processing'"
+            " WHERE id = ? AND status = 'staged'",
+            (int(attachment_id),),
+        )
+        return cur.rowcount == 1
+
+
 def mark_attachment(attachment_id: int, status: str, student_id: int | None = None) -> None:
     """更新附件状态（consumed / failed / expired）。"""
     with db_conn() as conn:
@@ -108,7 +122,7 @@ def cleanup_attachment_file(attachment_id: int) -> None:
 
 
 def cleanup_expired_attachments(max_age_hours: int = 24) -> int:
-    """清理过期未消费附件（删除暂存文件与记录），返回清理条数。"""
+    """清理过期未消费附件（含失败与卡住的 processing，删除暂存文件与记录），返回清理条数。"""
     cutoff = (datetime.now() - timedelta(hours=max_age_hours)).strftime("%Y-%m-%d %H:%M:%S")
     conn = get_conn()
     try:
@@ -117,7 +131,7 @@ def cleanup_expired_attachments(max_age_hours: int = 24) -> int:
         ensure_agent_tables(conn)
         rows = conn.execute(
             "SELECT id, file_path FROM agent_attachments"
-            " WHERE status = 'staged' AND created_at < ?",
+            " WHERE status IN ('staged', 'processing', 'failed') AND created_at < ?",
             (cutoff,),
         ).fetchall()
         ids = [int(r["id"]) for r in rows]

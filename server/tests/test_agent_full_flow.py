@@ -337,6 +337,58 @@ class TestAttachmentOnboarding:
         with pytest.raises(ToolError, match="没有可用的学生画像"):
             spec.handler(args, AgentContext(user={"uid": 1}), lambda e: None)
 
+    def test_attachment_claim_is_atomic_and_blocks_second_run(self):
+        from server.app.main import app
+        from server.app.services.agent_attachments import claim_attachment
+        from server.app.services.agent_onboarding import run_attachment_profile_task
+
+        client = TestClient(app)
+        _uid, headers = _register(client, "claim1")
+        res = client.post(
+            "/api/agent/attachments/resume",
+            files={"file": ("resume.docx", _make_docx("张三\n本科 软件工程\n熟悉 Java"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+            data={"mode": "new"},
+            headers=headers,
+        )
+        assert res.status_code == 200, res.text
+        aid = int(res.json()["attachment_id"])
+        # 并发/重试场景：只有一个请求能占用成功，另一个任务主体必须被拒绝
+        assert claim_attachment(aid) is True
+        assert claim_attachment(aid) is False
+        with pytest.raises(ValueError, match="已处理或已失效"):
+            run_attachment_profile_task(aid, lambda *a, **kw: None)
+
+    def test_invalid_resume_upload_leaves_no_orphan_session(self):
+        from server.app.core.db import ensure_agent_tables
+        from server.app.main import app
+
+        client = TestClient(app)
+        uid, headers = _register(client, "orphan1")
+        conn = get_conn()
+        try:
+            ensure_agent_tables(conn)
+            before = conn.execute(
+                "SELECT COUNT(*) AS c FROM agent_sessions WHERE user_id = ?", (uid,)
+            ).fetchone()["c"]
+        finally:
+            conn.close()
+        bad = client.post(
+            "/api/agent/attachments/resume",
+            files={"file": ("resume.docx", b"", "application/octet-stream")},
+            data={"mode": "new"},
+            headers=headers,
+        )
+        assert bad.status_code == 400
+        conn = get_conn()
+        try:
+            ensure_agent_tables(conn)
+            after = conn.execute(
+                "SELECT COUNT(*) AS c FROM agent_sessions WHERE user_id = ?", (uid,)
+            ).fetchone()["c"]
+        finally:
+            conn.close()
+        assert after == before
+
 
 class TestNewTools:
     def _seed_student(self, user_id=None):
@@ -486,6 +538,35 @@ class TestNewTools:
         )
         task2 = get_task(payload2["task_id"])
         assert task2["status"] == "done" and task2["result"]["job_code"] == "CC_WEB"
+
+        # 多候选关键词：返回歧义候选让用户选择，不替用户猜岗位
+        amb = TOOLS_BY_NAME["create_plan"].handler(
+            validate_args(
+                TOOLS_BY_NAME["create_plan"],
+                json.dumps({"job_keyword": "工程师", "weekly_hours": 10}),
+            ),
+            AgentContext(default_student_id=sid),
+            lambda e: None,
+        )
+        assert amb["status"] == "ambiguous" and len(amb["候选岗位"]) >= 2
+
+        # 原计划岗位画像缺失时回退到参数里的岗位线索
+        conn = get_conn()
+        try:
+            conn.execute("DELETE FROM job_portraits WHERE job_code = 'CC_WEB'")
+            conn.commit()
+        finally:
+            conn.close()
+        payload3 = TOOLS_BY_NAME["regenerate_plan"].handler(
+            validate_args(
+                TOOLS_BY_NAME["regenerate_plan"],
+                json.dumps({"plan_id": plan_id, "job_keyword": "Java"}),
+            ),
+            AgentContext(default_student_id=sid),
+            lambda e: None,
+        )
+        task3 = get_task(payload3["task_id"])
+        assert task3["status"] == "done" and task3["result"]["job_code"] == "CC_JAVA"
 
     def test_update_plan_task_rejects_archived_plan(self):
         _ensure_learning()
