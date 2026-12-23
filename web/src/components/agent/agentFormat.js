@@ -7,8 +7,10 @@ marked.setOptions({ breaks: true })
 
 export const TOOL_LABELS = {
   get_student_summary: '查询画像摘要',
+  get_profile_status: '查询画像状态',
   get_match_history: '查询匹配历史',
   get_report_status: '查询报告状态',
+  get_report_detail: '查看报告摘要',
   get_plan_status: '查询计划进度',
   get_plan_tasks: '查询计划任务',
   get_direction_top: '方向推荐',
@@ -20,6 +22,13 @@ export const TOOL_LABELS = {
   optimize_resume: '简历优化',
   start_mock_interview: '模拟面试',
   navigate: '页面跳转',
+  create_profile_from_upload: '上传简历生成画像',
+  update_profile_from_text: '补充画像信息',
+  create_plan: '生成成长计划',
+  regenerate_plan: '重新生成成长计划',
+  update_plan_task: '更新计划任务',
+  search_jobs: '搜索岗位',
+  refresh_direction_matrix: '更新方向推荐',
 }
 
 export const ROUTE_LABELS = {
@@ -43,6 +52,11 @@ export const CONFIRM_DESCS = {
   optimize_resume: '按所选岗位与模板改写简历并生成新文件（将消耗一次 AI 生成）',
   start_mock_interview: '创建一场模拟面试并进入面试页',
   sync_profile_from_task: '把任务技能记入画像（不调用 AI）',
+  update_profile_from_text: '把这段补充信息抽取为画像事实并更新画像（将消耗一次 AI 生成，不改动五维与竞争力）',
+  create_plan: '生成一份成长计划（约 10-20 秒，将消耗一次 AI 生成；同岗位现有当前计划会转为旧计划）',
+  regenerate_plan: '重新生成成长计划（将消耗一次 AI 生成；旧同岗位计划会转为旧计划）',
+  update_plan_task: '修改成长计划任务（不调用 AI，不自动同步画像）',
+  refresh_direction_matrix: '重新计算方向推荐（纯本地计算，不调用 AI，可能需要几秒）',
 }
 export const confirmDesc = (tool) => CONFIRM_DESCS[tool] || '确认执行该操作'
 
@@ -51,7 +65,15 @@ export const formatArgs = (args) => {
   const parts = []
   const kw = args?.job_keyword
   if (kw) parts.push(`岗位：${kw}`)
-  if (args?.mode) parts.push(`类型：${args.mode === 'general' ? '综合面' : '技术面'}`)
+  if (args?.mode && args?.mode !== 'new' && args?.mode !== 'update') {
+    parts.push(`类型：${args.mode === 'general' ? '综合面' : '技术面'}`)
+  }
+  if (args?.weekly_hours) parts.push(`每周：${args.weekly_hours} 小时`)
+  if (args?.text) {
+    const t = String(args.text).trim()
+    parts.push(`补充内容：${t.length > 40 ? t.slice(0, 40) + '…' : t}`)
+  }
+  if (args?.status) parts.push(`状态：${args.status === 'done' ? '标记完成' : '改回未完成'}`)
   return parts.join(' ｜ ')
 }
 
@@ -87,6 +109,15 @@ export const cleanCode = (t) =>
     .replace(/get_plan_status/g, '计划进度')
     .replace(/get_plan_tasks/g, '计划任务')
     .replace(/get_interview_summary/g, '面试评估')
+    .replace(/get_profile_status/g, '画像状态')
+    .replace(/get_report_detail/g, '报告摘要')
+    .replace(/create_plan/g, '生成成长计划')
+    .replace(/regenerate_plan/g, '重新生成成长计划')
+    .replace(/update_profile_from_text/g, '补充画像信息')
+    .replace(/update_plan_task/g, '更新计划任务')
+    .replace(/refresh_direction_matrix/g, '更新方向推荐')
+    .replace(/create_profile_from_upload/g, '上传简历生成画像')
+    .replace(/search_jobs/g, '搜索岗位')
     .replace(/\ballow_llm\b/g, '')
     .replace(/长尾归一/g, '技能名称识别')
     .replace(/未归一/g, '暂未识别')

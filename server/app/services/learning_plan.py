@@ -568,13 +568,7 @@ def list_plans(student_id: int) -> list[dict]:
         ).fetchall()]
         profile_updated_at = last_profile_updated(student_id)
         srow = conn.execute("SELECT profile_json FROM students WHERE id = ?", (student_id,)).fetchone()
-        try:
-            profile_skills = {
-                str(s).split("：", 1)[0].split(":", 1)[0].strip()
-                for s in (json.loads((srow["profile_json"] if srow else "") or "{}").get("专业技能") or [])
-            }
-        except (ValueError, TypeError):
-            profile_skills = set()
+        profile_json = (srow["profile_json"] if srow else "") or "{}"
         for p in plans:
             row = conn.execute(
                 "SELECT COUNT(*) AS total,"
@@ -582,19 +576,35 @@ def list_plans(student_id: int) -> list[dict]:
                 " FROM learning_tasks WHERE plan_id = ?",
                 (p["id"],),
             ).fetchone()
-            pending_rows = conn.execute(
-                "SELECT skill_tags FROM learning_tasks"
-                " WHERE plan_id = ? AND status = 'done' AND skill_tags != '[]' AND synced_at = ''",
-                (p["id"],),
-            ).fetchall()
             pending = 0
-            for pr in pending_rows:
-                try:
-                    tags = json.loads(pr["skill_tags"] or "[]")
-                except ValueError:
-                    tags = []
-                if any(tag not in profile_skills for tag in tags):
-                    pending += 1
+            if p["status"] != "archived":
+                pending_rows = conn.execute(
+                    "SELECT skill_tags, 事项, title, 验收标准, acceptance_items, 资源起点"
+                    " FROM learning_tasks"
+                    " WHERE plan_id = ? AND status = 'done' AND skill_tags != '[]' AND synced_at = ''",
+                    (p["id"],),
+                ).fetchall()
+                for pr in pending_rows:
+                    try:
+                        tags = json.loads(pr["skill_tags"] or "[]")
+                    except ValueError:
+                        tags = []
+                    if not tags:
+                        continue
+                    try:
+                        items = json.loads(pr["acceptance_items"] or "[]")
+                    except ValueError:
+                        items = []
+                    scan = scan_task_skills(
+                        profile_json,
+                        pr["事项"] or "",
+                        pr["title"] or derive_task_title(pr["事项"] or ""),
+                        "；".join(items) if isinstance(items, list) else (pr["验收标准"] or ""),
+                        pr["资源起点"] or "",
+                    )
+                    mastered = set(scan["mastered"])
+                    if any(tag not in mastered for tag in tags):
+                        pending += 1
             p["进度"] = {"总数": row["total"], "完成": row["done"] or 0}
             p["待同步技能"] = pending
             p["profile_updated_at"] = profile_updated_at
@@ -687,6 +697,8 @@ def update_task_fields(plan_id: int, task_id: int, payload: dict) -> dict | None
                 val = str(payload[key]).strip()
                 if key == "事项" and not val:
                     raise ValueError("任务事项不能为空")
+                if key == "title" and not val:
+                    raise ValueError("任务标题不能为空")
                 fields[key] = val
         if payload.get("estimated_hours") is not None:
             try:
@@ -750,7 +762,8 @@ def sync_task_to_profile(task_id: int, plan_id: int | None = None) -> dict:
         ensure_learning_tables(conn)
         sql = (
             "SELECT t.id, t.事项, t.skill_tags, t.status, t.synced_at, p.student_id, p.id AS plan_id,"
-            " p.title AS plan_title FROM learning_tasks t JOIN learning_plans p ON p.id = t.plan_id"
+            " p.title AS plan_title, p.status AS plan_status"
+            " FROM learning_tasks t JOIN learning_plans p ON p.id = t.plan_id"
             " WHERE t.id = ?"
         )
         params: list = [task_id]
@@ -760,6 +773,8 @@ def sync_task_to_profile(task_id: int, plan_id: int | None = None) -> dict:
         trow = conn.execute(sql, tuple(params)).fetchone()
         if trow is None:
             raise ValueError(f"任务不存在：{task_id}")
+        if trow["plan_status"] == "archived":
+            raise ValueError("旧计划只能查看，不能把任务技能记入画像")
         if trow["status"] != "done":
             raise ValueError("任务尚未勾选完成，不能同步画像")
         if trow["synced_at"]:
@@ -814,6 +829,13 @@ def sync_task_to_profile(task_id: int, plan_id: int | None = None) -> dict:
             conn.execute(
                 "UPDATE students SET profile_json = ?, completeness = ? WHERE id = ?",
                 (json.dumps(profile, ensure_ascii=False), completeness, student_id),
+            )
+            # 本计划自身同步产生的画像更新不应让计划立刻被判为“基于旧画像”
+            conn.execute(
+                "UPDATE learning_plans SET based_on_profile_at = COALESCE("
+                " (SELECT MAX(archived_at) FROM profile_history WHERE student_id = ?),"
+                " based_on_profile_at) WHERE id = ?",
+                (student_id, int(trow["plan_id"] or 0)),
             )
         conn.execute(
             "UPDATE learning_tasks SET synced_at = datetime('now', 'localtime') WHERE id = ?",

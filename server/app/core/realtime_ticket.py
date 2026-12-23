@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """实时语音短期票据：HMAC-SHA256 签发与校验（绑定会话/学生/过期时间，一次性使用）。
 
-密钥来自后端环境变量 APP_SECRET；未配置时使用进程内临时密钥（重启后旧票据失效），
-并明确打印提示，不做无提示的静默行为。前端只接触短期 ticket，不接触任何第三方 Key。
+密钥与登录令牌共用 auth._secret()：优先 APP_SECRET，未配置时使用 data/.app_secret 持久化密钥。
+前端只接触短期 ticket，不接触任何第三方 Key。
 """
 
 import base64
@@ -10,17 +10,12 @@ import hashlib
 import hmac
 import json
 import secrets
-import sys
 import threading
 import time
-
-from server.app.core.config import get_env
 
 TICKET_TTL_SECONDS = 60
 _USED_CAP = 4096
 
-_ephemeral_secret: str | None = None
-_ephemeral_logged = False
 _used: dict[str, float] = {}
 _used_lock = threading.Lock()
 
@@ -30,19 +25,9 @@ class TicketError(ValueError):
 
 
 def _secret() -> bytes:
-    global _ephemeral_secret, _ephemeral_logged
-    secret = get_env("APP_SECRET")
-    if secret:
-        return secret.encode("utf-8")
-    if _ephemeral_secret is None:
-        _ephemeral_secret = secrets.token_urlsafe(32)
-        if not _ephemeral_logged:
-            _ephemeral_logged = True
-            print(
-                "[security] 未配置 APP_SECRET，使用进程内临时密钥签发实时语音票据（重启后旧票据失效）",
-                file=sys.stderr,
-            )
-    return _ephemeral_secret.encode("utf-8")
+    from server.app.core.auth import _secret as auth_secret
+
+    return auth_secret()
 
 
 def _b64e(raw: bytes) -> str:

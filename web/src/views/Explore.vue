@@ -223,12 +223,13 @@ import { CanvasRenderer } from 'echarts/renderers'
 
 // 按需注册：仅市场需求柱状图所需图表与组件
 echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   createPlan,
   getDemand,
   getMatrix,
   getStudent,
+  listPlans,
   pollTask,
   precomputeMatrix,
 } from '../api'
@@ -408,6 +409,26 @@ const openAddPlan = (row) => {
 
 const confirmAddPlan = async () => {
   if (!planDialog.row || !planDialog.selected.length) return
+  let activePlan = null
+  try {
+    const data = await listPlans(studentId.value)
+    activePlan = (data.items || []).find(
+      (p) => p.status === 'active' && String(p.job_code || '') === String(planDialog.row.job_code || '')
+    )
+  } catch {
+    activePlan = null
+  }
+  if (activePlan) {
+    try {
+      await ElMessageBox.confirm(
+        '该岗位已有一份当前成长计划。继续生成会把现有计划转为旧计划（只读，可查看），是否继续？',
+        '替换当前计划',
+        { type: 'warning', confirmButtonText: '继续生成', cancelButtonText: '取消' }
+      )
+    } catch {
+      return
+    }
+  }
   planDialog.loading = true
   try {
     await createPlan({

@@ -8,11 +8,12 @@ from pydantic import BaseModel, Field
 
 
 class ChatRequest(BaseModel):
-    """对话请求：session_id 为空则新建会话。"""
+    """对话请求：session_id 为空则新建会话；attachment_id 为输入框暂存的简历附件。"""
 
     session_id: int | None = None
     student_id: int | None = None
-    message: str = Field(min_length=1, max_length=2000)
+    message: str = Field(default="", max_length=2000)
+    attachment_id: int | None = None
 
 
 class ConfirmRequest(BaseModel):
@@ -25,9 +26,9 @@ class ConfirmRequest(BaseModel):
 
 
 class SessionRenameRequest(BaseModel):
-    """会话自定义标题：title 为空表示恢复默认（首条用户消息）。"""
+    """会话自定义标题：title 为空表示恢复默认（首条用户消息）；空画像会话可省略 student_id。"""
 
-    student_id: int
+    student_id: int | None = None
     title: str = Field(default="", max_length=80)
 
 
@@ -111,3 +112,60 @@ class MockInterviewArgs(StudentRef):
 
 class InterviewSummaryArgs(StudentRef):
     """查询最近一次模拟面试评估摘要。"""
+
+
+class ProfileStatusArgs(StudentRef):
+    """查询画像状态（完整度/竞争力/原始简历/计划是否过期等）。"""
+
+
+class ProfileTextArgs(StudentRef):
+    """用户用文字补充画像事实（写操作，需确认）。"""
+
+    text: str = Field(min_length=1, max_length=1500, description="用户补充的真实经历、技能或信息")
+
+
+class PlanCreateArgs(StudentRef):
+    """生成成长计划（写操作，需确认；异步 LLM 任务）。"""
+
+    job_code: str = Field(default="", description="目标岗位编码；已知时优先")
+    job_keyword: str = Field(default="", description="岗位名关键词；job_code 为空时用关键词搜索")
+    weekly_hours: int = Field(default=10, ge=1, le=40, description="每周可投入小时数")
+    extra_skills: list[str] = Field(default_factory=list, description="可选：用户指定要补齐的技能")
+
+
+class PlanRegenerateArgs(StudentRef):
+    """重新生成成长计划（写操作，需确认；异步 LLM 任务）。"""
+
+    plan_id: int | None = Field(default=None, description="要重新生成的计划 id；不传则按岗位匹配")
+    job_code: str = Field(default="", description="目标岗位编码；已知时优先")
+    job_keyword: str = Field(default="", description="岗位名关键词；plan_id 与 job_code 为空时使用")
+    weekly_hours: int | None = Field(default=None, ge=1, le=40, description="每周可投入小时数；默认沿用原计划")
+
+
+class PlanTaskUpdateArgs(StudentRef):
+    """更新成长计划任务（写操作，需确认；不自动同步画像）。"""
+
+    task_id: int = Field(description="学习任务 id（来自 get_plan_tasks）")
+    status: str | None = Field(default=None, pattern="^(pending|done)$", description="任务状态 pending/done")
+    title: str | None = Field(default=None, max_length=40, description="任务短标题")
+    事项: str | None = Field(default=None, max_length=500, description="任务说明")
+    阶段: str | None = Field(default=None, max_length=10, description="阶段：短期/中期/长期")
+    验收项: list[str] | None = Field(default=None, description="验收标准列表")
+    资源起点: str | None = Field(default=None, max_length=300, description="学习资源起点")
+
+
+class SearchJobsArgs(BaseModel):
+    """按关键词搜索有画像的岗位候选。"""
+
+    keyword: str = Field(min_length=1, max_length=50, description="岗位关键词，如 Java / 前端 / 数据分析")
+    limit: int = Field(default=5, ge=1, le=10, description="返回候选数量上限")
+
+
+class ReportDetailArgs(StudentRef):
+    """读取报告正文摘要（用于解释与追问）。"""
+
+    report_id: int | None = Field(default=None, description="报告 id；不传则取当前学生最近一份报告")
+
+
+class RefreshMatrixArgs(StudentRef):
+    """重新计算方向推荐矩阵（写/计算操作，需确认；纯确定性无 LLM）。"""

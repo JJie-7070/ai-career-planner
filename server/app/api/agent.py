@@ -7,7 +7,7 @@ chat 与 confirm 均返回 SSE 流（sse-starlette EventSourceResponse），
 
 import json
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sse_starlette.sse import EventSourceResponse
 
 from server.app.core.auth import get_optional_user
@@ -15,11 +15,23 @@ from server.app.core.db import ensure_agent_tables, get_conn
 from server.app.core.ownership import assert_student_access
 from server.app.models.agent import ChatRequest, ConfirmRequest, SessionRenameRequest
 from server.app.services.agent import drive_session
+from server.app.services.agent_attachments import (
+    cleanup_expired_attachments,
+    create_attachment,
+    get_attachment,
+)
+from server.app.services.resume_parser import ResumeParseError, parse_resume
+from server.app.services.resume_store import stage_resume_file
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
 TITLE_MAX_LEN = 20
 CUSTOM_TITLE_MAX_LEN = 40
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+
+
+def _user_id(user: dict | None) -> int | None:
+    return int(user["uid"]) if isinstance(user, dict) and user.get("uid") else None
 
 
 def _truncate_title(text: str) -> str:
@@ -57,13 +69,13 @@ def _session_display_title(session_id: int) -> str:
     return _display_title(row["first_user"], row["title"])
 
 
-def _new_session(student_id: int | None) -> int:
+def _new_session(student_id: int | None, user_id: int | None = None) -> int:
     conn = get_conn()
     try:
         ensure_agent_tables(conn)
         cur = conn.execute(
-            "INSERT INTO agent_sessions (student_id, status) VALUES (?, 'running')",
-            (student_id,),
+            "INSERT INTO agent_sessions (student_id, user_id, status) VALUES (?, ?, 'running')",
+            (student_id, user_id),
         )
         conn.commit()
         return int(cur.lastrowid)
@@ -98,9 +110,79 @@ def _sse_stream(gen, session_id: int, title: str = ""):
         yield {"event": event.get("type", "message"), "data": json.dumps(event, ensure_ascii=False)}
 
 
+@router.post("/attachments/resume")
+async def upload_resume_attachment(
+    file: UploadFile = File(...),
+    session_id: int | None = Form(default=None),
+    student_id: int | None = Form(default=None),
+    mode: str = Form(default="new"),
+    user: dict | None = Depends(get_optional_user),
+) -> dict:
+    """对话输入框附件暂存：同步校验并解析文本（不调用 LLM），返回 attachment_id。"""
+    if mode not in ("new", "update"):
+        raise HTTPException(status_code=400, detail="附件模式仅支持 new / update")
+    cleanup_expired_attachments()
+
+    uid = _user_id(user)
+    session = None
+    if session_id is not None:
+        session = _get_session(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail=f"会话不存在：{session_id}")
+        _assert_session_user(session, user)
+    target_student = student_id if student_id is not None else (session.get("student_id") if session else None)
+    if target_student is not None:
+        if target_student <= 0:
+            raise HTTPException(status_code=400, detail="student_id 非法")
+        assert_student_access(target_student, user)
+    if mode == "update":
+        if not target_student:
+            raise HTTPException(status_code=400, detail="更新当前画像需要指定当前学生")
+    if session is None:
+        session_id = _new_session(target_student, user_id=uid)
+    elif session.get("student_id") is None and target_student is not None:
+        conn = get_conn()
+        try:
+            ensure_agent_tables(conn)
+            conn.execute(
+                "UPDATE agent_sessions SET student_id = ?, updated_at = datetime('now', 'localtime') WHERE id = ?",
+                (int(target_student), int(session_id)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    data = await file.read()
+    if len(data) == 0:
+        raise HTTPException(status_code=400, detail="上传文件为空")
+    if len(data) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(status_code=400, detail="文件超过 10MB 限制")
+    filename = file.filename or "resume"
+    try:
+        resume_text = parse_resume(filename, data)
+    except ResumeParseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    staged = stage_resume_file(filename, data)
+    attachment = create_attachment(
+        session_id=session_id,
+        user_id=uid,
+        file_name=filename,
+        staged_path=staged,
+        text=resume_text,
+        mode=mode,
+        student_id=target_student or 0,
+    )
+    return {
+        "attachment_id": attachment["id"],
+        "session_id": session_id,
+        "file_name": attachment["file_name"],
+        "mode": attachment["mode"],
+    }
+
+
 @router.post("/chat")
 def chat(req: ChatRequest, user: dict | None = Depends(get_optional_user)):
-    """对话：session_id 为空新建会话；流式返回工作流事件。"""
+    """对话：session_id 为空新建会话；支持 attachment_id 在对话内上传简历建档。"""
     if req.session_id:
         session = _get_session(req.session_id)
         if session is None:
@@ -110,12 +192,39 @@ def chat(req: ChatRequest, user: dict | None = Depends(get_optional_user)):
         if session["status"] == "awaiting_confirm":
             raise HTTPException(status_code=409, detail="当前会话有待确认的操作，请先确认或取消后再继续")
     else:
+        if req.attachment_id:
+            raise HTTPException(status_code=400, detail="简历附件需要先上传并关联会话")
         if req.student_id is not None:
             assert_student_access(req.student_id, user)
-        session_id = _new_session(req.student_id)
-    _add_user_message(session_id, req.message)
+        session_id = _new_session(req.student_id, user_id=_user_id(user))
+
+    message = (req.message or "").strip()
+    if req.attachment_id:
+        attachment = get_attachment(req.attachment_id)
+        if attachment is None:
+            raise HTTPException(status_code=404, detail="简历附件不存在")
+        if int(attachment["session_id"]) != int(session_id):
+            raise HTTPException(status_code=403, detail="简历附件不属于当前会话")
+        if attachment.get("status") != "staged":
+            raise HTTPException(status_code=409, detail="该简历附件已处理或已失效，请重新上传")
+        if attachment.get("user_id") is not None:
+            if _user_id(user) != int(attachment["user_id"]):
+                raise HTTPException(status_code=403, detail="简历附件不属于当前用户")
+        if not message:
+            message = f"请根据我上传的简历（{attachment.get('file_name') or 'resume'}）生成我的画像"
+    if not message:
+        raise HTTPException(status_code=400, detail="消息不能为空")
+
+    _add_user_message(session_id, message)
     title = _session_display_title(session_id)
-    return EventSourceResponse(_sse_stream(drive_session(session_id), session_id, title), ping=15)
+    return EventSourceResponse(
+        _sse_stream(
+            drive_session(session_id, attachment_id=req.attachment_id, user=user),
+            session_id,
+            title,
+        ),
+        ping=15,
+    )
 
 
 @router.post("/confirm")
@@ -132,7 +241,9 @@ def confirm(req: ConfirmRequest, user: dict | None = Depends(get_optional_user))
     title = _session_display_title(req.session_id)
     return EventSourceResponse(
         _sse_stream(
-            drive_session(req.session_id, approved_pending=req.approved, reject_note=req.note),
+            drive_session(
+                req.session_id, approved_pending=req.approved, reject_note=req.note, user=user
+            ),
             req.session_id,
             title,
         ),
@@ -140,8 +251,23 @@ def confirm(req: ConfirmRequest, user: dict | None = Depends(get_optional_user))
     )
 
 
+def _assert_session_user(session: dict, user: dict | None = None) -> None:
+    """会话用户归属校验：登录用户只能访问自己创建的会话；无 user_id 的会话仅匿名可访问。"""
+    owner_uid = session.get("user_id")
+    uid = _user_id(user)
+    if owner_uid is not None:
+        if uid is None or int(owner_uid) != int(uid):
+            raise HTTPException(status_code=403, detail="该会话不属于当前登录用户，禁止访问")
+        return
+    if uid is not None:
+        # 历史会话未记录 user_id：仅当绑定学生确实属于当前用户时放行，否则拒绝
+        if session.get("student_id") is None:
+            raise HTTPException(status_code=403, detail="该会话不属于当前登录用户，禁止访问")
+
+
 def _assert_session_owner(session: dict, student_id: int | None, user: dict | None = None) -> None:
-    """会话归属校验：请求 student_id 需与会话一致，且会话所属学生须属于当前登录用户。"""
+    """会话归属校验：用户归属 + 请求 student_id 与会话一致 + 学生归属当前用户。"""
+    _assert_session_user(session, user)
     owner = session.get("student_id")
     if owner is None:
         return
@@ -259,15 +385,16 @@ def session_rename(
     user: dict | None = Depends(get_optional_user),
 ) -> dict:
     """自定义会话标题（title 为空恢复默认首条用户消息）；校验会话归属。"""
-    if req.student_id <= 0:
+    if req.student_id is not None and req.student_id <= 0:
         raise HTTPException(status_code=400, detail=f"student_id 非法：{req.student_id}")
     session = _get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail=f"会话不存在：{session_id}")
-    if session["student_id"] != req.student_id:
+    if session.get("student_id") is None and req.student_id is not None:
+        raise HTTPException(status_code=403, detail="会话未绑定该学生，禁止修改")
+    if session.get("student_id") is not None and req.student_id is not None and int(session["student_id"]) != int(req.student_id):
         raise HTTPException(status_code=403, detail="会话不属于该学生，禁止修改")
-    if session["student_id"] is not None:
-        assert_student_access(int(session["student_id"]), user)
+    _assert_session_owner(session, req.student_id, user)
     title = _clean_custom_title(req.title)
     if len(title) > CUSTOM_TITLE_MAX_LEN:
         raise HTTPException(status_code=400, detail=f"标题不能超过 {CUSTOM_TITLE_MAX_LEN} 个字")
@@ -284,7 +411,7 @@ def session_rename(
 @router.delete("/sessions/{session_id}")
 def sessions_delete(
     session_id: int,
-    student_id: int,
+    student_id: int | None = None,
     user: dict | None = Depends(get_optional_user),
 ) -> dict:
     """删除会话（硬删级联消息）：实体校验会话归属。
@@ -294,15 +421,16 @@ def sessions_delete(
     若禁止删除则此类会话无法清理。中断后残余消息写入只会产生孤儿行，
     对所有按 session_id 过滤的查询不可见，可接受。
     """
-    if student_id <= 0:
+    if student_id is not None and student_id <= 0:
         raise HTTPException(status_code=400, detail=f"student_id 非法：{student_id}")
     session = _get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail=f"会话不存在：{session_id}")
-    if session["student_id"] != student_id:
+    if session.get("student_id") is None and student_id is not None:
+        raise HTTPException(status_code=403, detail="会话未绑定该学生，禁止删除")
+    if session.get("student_id") is not None and student_id is not None and int(session["student_id"]) != int(student_id):
         raise HTTPException(status_code=403, detail="会话不属于该学生，禁止删除")
-    if session["student_id"] is not None:
-        assert_student_access(int(session["student_id"]), user)
+    _assert_session_owner(session, student_id, user)
     conn = get_conn()
     try:
         ensure_agent_tables(conn)

@@ -624,6 +624,17 @@ const submitForm = async () => {
     )
     return
   }
+  if (currentStudentId.value && !forceNewProfile.value) {
+    try {
+      await ElMessageBox.confirm(
+        '表单填写会新建一份画像档案，不会覆盖当前画像。是否继续？',
+        '新建画像档案',
+        { type: 'info', confirmButtonText: '新建并生成', cancelButtonText: '取消' }
+      )
+    } catch {
+      return
+    }
+  }
   formLoading.value = true
   startProgress()
   try {
@@ -632,6 +643,7 @@ const submitForm = async () => {
   } catch (err) {
     if (!err?.response) ElMessage.error(err?.message || '画像生成失败')
   } finally {
+    forceNewProfile.value = false
     stopProgress()
     formLoading.value = false
   }

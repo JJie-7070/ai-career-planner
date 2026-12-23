@@ -45,7 +45,13 @@
         <div v-if="!booted" class="wb-boot">
           <el-skeleton :rows="4" animated />
         </div>
-        <AgentPanel v-else :student-id="studentId" @refresh="loadStudent" @pick-job="goMatchJob" />
+        <AgentPanel
+          v-else
+          :student-id="studentId"
+          @refresh="loadStudent"
+          @pick-job="goMatchJob"
+          @student-bound="onStudentBound"
+        />
       </div>
 
       <!-- 速览面板：拉出后与对话分栏共享空间，分隔条可拖拽调宽 -->
@@ -295,6 +301,13 @@ const goMatchJob = (item) => {
   router.push({ path: '/match', query: { student_id: studentId.value, job_code: item.job_code } })
 }
 
+const onStudentBound = async (id) => {
+  if (!id) return
+  setCurrentStudent(id)
+  studentId.value = id
+  await loadStudent()
+}
+
 // 学生切换同步全局状态（侧边栏历史区读取）
 watch(studentId, (v) => setCurrentStudent(v))
 // 速览面板展开时隐藏全局引导浮球，避免压住面板内容
@@ -310,6 +323,16 @@ const loadStudent = async () => {
   if (!studentId.value) return
   loading.value = true
   try {
+    const [studentList, detail, history, reportData, planData, interviewData, resumeDocs] = await Promise.all([
+      listStudents().catch(() => ({ items: students.value })),
+      getStudent(studentId.value),
+      getMatchHistory(studentId.value),
+      listReports(studentId.value),
+      listPlans(studentId.value),
+      listInterviewSessions(studentId.value).catch(() => ({ items: [] })),
+      getResumeDocuments(studentId.value).catch(() => ({ items: [] })),
+    ])
+    students.value = studentList.items || []
     const s = students.value.find((x) => Number(x.student_id) === Number(studentId.value))
     if (s && Number(flow.student_id) !== Number(studentId.value)) {
       // 切换学生（或首次对齐）：重置下游岗位/完成态，避免上一位学生的预填残留
@@ -322,14 +345,6 @@ const loadStudent = async () => {
         report_done: false,
       })
     }
-    const [detail, history, reportData, planData, interviewData, resumeDocs] = await Promise.all([
-      getStudent(studentId.value),
-      getMatchHistory(studentId.value),
-      listReports(studentId.value),
-      listPlans(studentId.value),
-      listInterviewSessions(studentId.value).catch(() => ({ items: [] })),
-      getResumeDocuments(studentId.value).catch(() => ({ items: [] })),
-    ])
     student.value = detail
     matchHistory.value = history.items || []
     reports.value = (reportData.items || []).filter((r) => r.student_id === Number(studentId.value))

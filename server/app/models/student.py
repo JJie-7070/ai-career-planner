@@ -45,3 +45,16 @@ class StudentFormInput(BaseModel):
     实习经历: list[str] = Field(default_factory=list)
     校园经历: str = ""
     自我评价: str = ""
+
+
+class ProfilePatch(BaseModel):
+    """用户用文字补充画像时，LLM 仅抽取用户明确陈述的补充事实。"""
+
+    姓名: str = Field(default="", description="用户明确补充/更正的姓名；未提及留空")
+    学历: str = Field(default="", description="用户明确补充/更正的学历；未提及留空")
+    专业: str = Field(default="", description="用户明确补充/更正的专业；未提及留空")
+    专业技能: list[str] = Field(default_factory=list, description="新增技能，每项格式'技能名：掌握程度说明'")
+    证书清单: list[str] = Field(default_factory=list, description="新增证书")
+    项目经历: list[str] = Field(default_factory=list, description="新增项目经历，每项'项目名称：职责/成果'")
+    实习经历: list[str] = Field(default_factory=list, description="新增实习经历，每项'公司/岗位：内容'")
+    画像依据: list[str] = Field(default_factory=list, description="用户原话中支撑上述补充的摘录")

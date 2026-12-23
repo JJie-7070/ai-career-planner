@@ -719,6 +719,17 @@ def run_optimize_task(
         doc_id = save_resume_document(
             student_id, job_code, template_id, upload["id"], out_path, diff
         )
+        if accepted_from:
+            try:
+                from server.app.services.resume_store import update_suggestion_state
+
+                update_suggestion_state(
+                    int(accepted_from["document_id"]),
+                    int(accepted_from["suggestion_index"]),
+                    "accepted",
+                )
+            except Exception:  # noqa: BLE001 状态回写失败不影响新简历产物
+                pass
     except Exception:
         out_path.unlink(missing_ok=True)
         raise

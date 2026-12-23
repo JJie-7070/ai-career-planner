@@ -74,6 +74,10 @@
 
     <!-- 输入区：圆角输入坞，快捷操作与发送控制收进底部工具条 -->
     <div class="ap-composer">
+      <div v-if="attachmentFile" class="ap-attach-chip">
+        <span class="ap-attach-name">简历附件：{{ attachmentFile.name }}</span>
+        <button type="button" class="ap-attach-remove" aria-label="移除附件" @click="clearAttachment">×</button>
+      </div>
       <div class="ap-composer-box">
         <el-input
           v-model="draft"
@@ -102,6 +106,20 @@
           </div>
           <div class="ap-composer-actions">
             <span class="ap-key-hint">Enter 发送 · Shift+Enter 换行</span>
+            <el-button
+              link
+              size="small"
+              class="ap-attach-trigger"
+              :disabled="sending"
+              @click="fileInput?.click()"
+            >上传简历</el-button>
+            <input
+              ref="fileInput"
+              type="file"
+              accept=".docx,.pdf"
+              style="display: none"
+              @change="onPickFile"
+            />
             <el-button v-if="sending" class="ap-stop-btn" round @click="stopGenerating">
               <el-icon><VideoPause /></el-icon>停止生成
             </el-button>
@@ -133,8 +151,15 @@
 // 本面板消费指令前先 abort 进行中的 SSE 流，防止串流与消息错位。
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
-import { agentConfirm, agentChat, agentHistory, agentRenameSession, agentSessions } from '../../api'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  agentConfirm,
+  agentChat,
+  agentHistory,
+  agentRenameSession,
+  agentSessions,
+  uploadAgentAttachment,
+} from '../../api'
 import { readSse } from '../../api/sse'
 import AgentMessage from './AgentMessage.vue'
 import { stripStreamTail, toolLabel } from './agentFormat'
@@ -148,13 +173,16 @@ import {
 const props = defineProps({
   studentId: { type: Number, default: null },
 })
-const emit = defineEmits(['refresh', 'pick-job'])
+const emit = defineEmits(['refresh', 'pick-job', 'student-bound'])
 const router = useRouter()
 
 const messages = ref([])
 const draft = ref('')
 const sending = ref(false)
 const ready = ref(false)
+const fileInput = ref(null)
+const attachmentFile = ref(null)
+let selfBoundStudentId = null
 // 全局当前会话 ID（侧边栏高亮与 AgentPanel 渲染共用同一个 ref）
 const sessionId = activeSessionId
 // 已加载渲染的会话 ID（switch 指令据此判断是否需要重放历史）
@@ -190,6 +218,27 @@ const scheduleScroll = () => {
 }
 
 const fill = (text) => { draft.value = text }
+
+const clearAttachment = () => {
+  attachmentFile.value = null
+  if (fileInput.value) fileInput.value.value = ''
+}
+
+const onPickFile = (event) => {
+  const file = event.target?.files?.[0]
+  if (!file) return
+  if (!/\.(docx|pdf)$/i.test(file.name)) {
+    ElMessage.warning('仅支持 .docx / .pdf 简历文件')
+    clearAttachment()
+    return
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    ElMessage.warning('文件超过 10MB 限制')
+    clearAttachment()
+    return
+  }
+  attachmentFile.value = file
+}
 
 // ---- 对话标题：默认首条用户消息，支持自定义标题（留空恢复默认） ----
 const startTitleEdit = async () => {
@@ -323,6 +372,19 @@ function handleEvent(e) {
       push({ kind: 'resume', payload: e.payload })
     } else if (cardType === 'interview') {
       push({ kind: 'interview', payload: e.payload })
+    } else if (cardType === 'profile') {
+      push({ kind: 'profile', payload: e.payload })
+      if (
+        e.tool === 'create_profile_from_upload' &&
+        e.payload?.status === 'done' &&
+        e.payload?.student_id &&
+        Number(e.payload.student_id) !== Number(props.studentId)
+      ) {
+        selfBoundStudentId = Number(e.payload.student_id)
+        emit('student-bound', Number(e.payload.student_id))
+      }
+    } else if (cardType === 'plan') {
+      push({ kind: 'plan', payload: e.payload })
     } else if (e.payload.status === 'ambiguous') {
       push({ kind: 'ambiguous', payload: e.payload })
     }
@@ -388,14 +450,67 @@ const stopGenerating = () => {
 
 const send = async () => {
   const text = draft.value.trim()
-  if (!text || sending.value) return
+  const file = attachmentFile.value
+  if ((!text && !file) || sending.value) return
+  let mode = 'new'
+  if (file && props.studentId) {
+    try {
+      await ElMessageBox.confirm(
+        '你已有当前画像。上传这份简历是更新当前画像，还是新建一份画像档案？',
+        '上传简历',
+        {
+          confirmButtonText: '更新当前画像',
+          cancelButtonText: '新建画像档案',
+          distinguishCancelAndClose: true,
+          type: 'info',
+        }
+      )
+      mode = 'update'
+    } catch (action) {
+      if (action !== 'cancel') return
+      mode = 'new'
+    }
+  }
+  const message = text || (file ? `请根据我上传的简历（${file.name}）生成我的画像` : '')
+  if (!message) return
   draft.value = ''
   autoScroll.value = true
-  push({ kind: 'user', text })
+  push({ kind: 'user', text: message })
+  sending.value = true
+  let uploaded = null
+  if (file) {
+    const progressMsg = { kind: 'progress', title: '上传简历', stage: '正在上传并解析', progress: 15 }
+    messages.value.push(progressMsg)
+    scrollBottom()
+    try {
+      uploaded = await uploadAgentAttachment(file, {
+        sessionId: sessionId.value,
+        studentId: props.studentId,
+        mode,
+      })
+      clearAttachment()
+    } catch (err) {
+      const idx = messages.value.indexOf(progressMsg)
+      if (idx >= 0) messages.value.splice(idx, 1)
+      push({ kind: 'error', text: err?.response?.data?.detail || err?.message || '简历上传失败' })
+      sending.value = false
+      return
+    }
+    const idx = messages.value.indexOf(progressMsg)
+    if (idx >= 0) messages.value.splice(idx, 1)
+  }
   abortCtrl = new AbortController()
   const ctrl = abortCtrl
   await runStream(() =>
-    agentChat({ session_id: sessionId.value, student_id: props.studentId, message: text }, { signal: ctrl.signal })
+    agentChat(
+      {
+        session_id: uploaded?.session_id || sessionId.value,
+        student_id: props.studentId,
+        message,
+        ...(uploaded ? { attachment_id: uploaded.attachment_id } : {}),
+      },
+      { signal: ctrl.signal }
+    )
   )
 }
 
@@ -456,7 +571,13 @@ async function loadHistory(id) {
 }
 
 // 学生切换 → 中断流 + 清空现场 + 清全局会话（上下文随顶部切换器走）
-watch(() => props.studentId, () => {
+// 例外：本会话刚通过上传简历绑定新学生时保留当前会话与消息
+watch(() => props.studentId, (newId) => {
+  if (selfBoundStudentId && Number(newId) === Number(selfBoundStudentId)) {
+    selfBoundStudentId = null
+    return
+  }
+  selfBoundStudentId = null
   abortStream()
   sending.value = false
   messages.value = []
@@ -646,6 +767,31 @@ onMounted(async () => {
   flex-shrink: 0;
   padding: 6px 24px 4px;
 }
+.ap-attach-chip {
+  max-width: 820px;
+  margin: 0 auto 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #f5f6f8;
+  color: var(--warm-text-secondary);
+  font-size: 12px;
+}
+.ap-attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-attach-remove {
+  border: none;
+  background: transparent;
+  color: var(--warm-text-muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.ap-attach-remove:hover { color: var(--warm-text); }
+.ap-attach-trigger { padding: 0 2px; }
 .ap-composer-box {
   max-width: 820px;
   margin: 0 auto;

@@ -585,6 +585,7 @@ const allTagsMastered = (task) => {
 }
 
 const pendingSyncCount = (plan) => {
+  if (plan.status === 'archived') return 0
   if (expandedPlan.value === plan.id && planDetail.value && planDetail.value.id === plan.id) {
     return (planDetail.value.任务 || []).filter(
       (t) => t.status === 'done' && (t.skill_tags || []).length && !t.synced_at && !allTagsMastered(t)
@@ -654,7 +655,9 @@ const load = async () => {
     if (fromInterview.value) createFormOpen.value = true
     await loadGrowth(plans.value[0]?.job_code || jobCode.value)
     if (plans.value.length) {
-      await openPlan(plans.value[0], { keepGrowth: true })
+      const wanted = Number(route.query.plan_id || 0)
+      const target = (wanted && plans.value.find((p) => Number(p.id) === wanted)) || plans.value[0]
+      await openPlan(target, { keepGrowth: true })
     } else {
       collapsePlan()
     }
@@ -734,7 +737,7 @@ const onPlanCommand = (command, plan) => {
 
 const openEditPlan = (plan) => {
   planEdit.id = plan.id
-  planEdit.title = formatPlanTitle(plan.title)
+  planEdit.title = plan.title || ''
   planEdit.weekly_hours = Number(plan.weekly_hours) || 10
   editPlanVisible.value = true
 }
@@ -790,12 +793,12 @@ const saveEditTask = async () => {
   }
 }
 
-const doCreatePlan = async (hours) => {
+const doCreatePlan = async (hours, targetJobCode = '') => {
   creating.value = true
   try {
     await createPlanApi({
       student_id: studentId.value,
-      job_code: jobCode.value || null,
+      job_code: targetJobCode || jobCode.value || null,
       weekly_hours: Number(hours) || weeklyHours.value,
     })
     ElMessage.success('学习计划已生成')
@@ -807,7 +810,10 @@ const doCreatePlan = async (hours) => {
 }
 
 const createPlan = async () => {
-  const active = plans.value.find((p) => p.status !== 'archived')
+  const targetCode = jobCode.value || ''
+  const active = plans.value.find(
+    (p) => p.status !== 'archived' && String(p.job_code || '') === String(targetCode)
+  )
   if (active) {
     try {
       await ElMessageBox.confirm(
@@ -819,7 +825,7 @@ const createPlan = async () => {
       return
     }
   }
-  await doCreatePlan(weeklyHours.value)
+  await doCreatePlan(weeklyHours.value, targetCode)
 }
 
 const regeneratePlan = async (plan) => {
@@ -833,7 +839,7 @@ const regeneratePlan = async (plan) => {
     return
   }
   weeklyHours.value = Number(plan.weekly_hours) || weeklyHours.value
-  await doCreatePlan(plan.weekly_hours)
+  await doCreatePlan(plan.weekly_hours, plan.job_code || '')
 }
 
 const regenerateFromStale = async () => {
@@ -980,6 +986,13 @@ watch(() => route.query.student_id, (v) => {
     setCurrentStudent(sid)
     load()
   }
+})
+
+watch(() => route.query.plan_id, async (v) => {
+  const pid = Number(v || 0)
+  if (!pid) return
+  const target = plans.value.find((p) => Number(p.id) === pid)
+  if (target && expandedPlan.value !== target.id) await openPlan(target)
 })
 </script>
 

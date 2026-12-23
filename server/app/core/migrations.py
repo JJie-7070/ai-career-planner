@@ -168,6 +168,18 @@ def _profile_remark_and_plan_lifecycle(conn: sqlite3.Connection) -> None:
     ensure_learning_tables(conn)
 
 
+def _agent_user_and_attachments(conn: sqlite3.Connection) -> None:
+    """v9：Agent 会话用户归属列、附件暂存表，并回填历史会话归属。"""
+    from server.app.core.db import ensure_agent_tables
+
+    ensure_agent_tables(conn)
+    conn.execute(
+        "UPDATE agent_sessions SET user_id = ("
+        " SELECT s.user_id FROM students s WHERE s.id = agent_sessions.student_id"
+        ") WHERE user_id IS NULL AND student_id IS NOT NULL"
+    )
+
+
 # (version, name, apply_fn)：版本号严格递增，已应用的版本不会再执行
 MIGRATIONS: list[tuple[int, str, object]] = [
     (1, "baseline_all_tables", _baseline),
@@ -178,6 +190,7 @@ MIGRATIONS: list[tuple[int, str, object]] = [
     (6, "learning_task_structure", _learning_task_structure),
     (7, "job_source_fields", _job_source_fields),
     (8, "profile_remark_and_plan_lifecycle", _profile_remark_and_plan_lifecycle),
+    (9, "agent_user_and_attachments", _agent_user_and_attachments),
 ]
 
 

@@ -372,6 +372,7 @@ const comparing = ref(false)
 const compareProgress = ref(0)
 const compareStage = ref('')
 const compareItems = ref([])
+let compareSeq = 0
 
 // 前置提醒：居中弹窗提示完成画像，用户可选择跳转或留在本页
 const showPrereqDialog = (message, target, label) => {
@@ -505,6 +506,7 @@ const doMatch = async () => {
     return
   }
   // 多岗位：异步对比任务 + 轮询
+  const seq = ++compareSeq
   comparing.value = true
   compareProgress.value = 0
   compareStage.value = '任务登记中'
@@ -512,14 +514,16 @@ const doMatch = async () => {
   try {
     const { task_id } = await compareMatch({ student_id: studentId.value, job_codes: jobCodes.value, weights })
     const res = await pollTask(task_id, (task) => {
+      if (seq !== compareSeq) return
       compareProgress.value = task.progress || 0
       compareStage.value = task.stage || ''
     })
+    if (seq !== compareSeq) return
     compareItems.value = res.items || []
     setFlow({ student_id: studentId.value, match_done: true, report_done: false })
     setCurrentStudent(studentId.value)
   } finally {
-    comparing.value = false
+    if (seq === compareSeq) comparing.value = false
   }
 }
 const match = () => doMatch()
@@ -606,6 +610,9 @@ const goResumeOptimize = () => {
 
 const onStudentChange = () => {
   if (!studentId.value) return
+  compareSeq += 1
+  comparing.value = false
+  compareItems.value = []
   result.value = null
   setCurrentStudent(studentId.value)
   setFlow({
@@ -634,8 +641,8 @@ onMounted(async () => {
       matchPrefill = matchRecord
     } catch { /* 无效 match_id 忽略，走默认流程 */ }
   }
-  // 前置提醒（不拦截页面）：优先路由深链 → 流程状态 → 全局当前学生（跨标签页恢复）
-  const savedSid = Number(flow.student_id || currentStudentId.value || 0)
+  // 前置提醒（不拦截页面）：优先路由深链 → 流程状态 → 全局当前学生 → 唯一画像兜底
+  const savedSid = Number(flow.student_id || currentStudentId.value || students.value[0]?.student_id || 0)
   if (!savedSid && !matchPrefill) {
     showPrereqDialog('尚未生成学生画像，请先上传简历或填写信息', '/student', '前往学生画像')
   } else {

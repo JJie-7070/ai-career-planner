@@ -334,6 +334,7 @@ import {
   getStudent,
   downloadInterviewExport,
   listInterviewSessions,
+  listPlans,
   listPortraits,
   nextInterviewQuestion,
   submitInterviewAnswer,
@@ -841,6 +842,26 @@ const addToPlan = async () => {
     )
   } catch {
     return
+  }
+  let activePlan = null
+  try {
+    const data = await listPlans(studentId.value)
+    activePlan = (data.items || []).find(
+      (p) => p.status === 'active' && String(p.job_code || '') === String(session.value.job_code || '')
+    )
+  } catch {
+    activePlan = null
+  }
+  if (activePlan) {
+    try {
+      await ElMessageBox.confirm(
+        '该岗位已有一份当前成长计划。继续生成会把现有计划转为旧计划（只读，可查看），是否继续？',
+        '替换当前计划',
+        { type: 'warning', confirmButtonText: '继续生成', cancelButtonText: '取消' }
+      )
+    } catch {
+      return
+    }
   }
   planLoading.value = true
   try {

@@ -22,13 +22,17 @@ from pydantic import BaseModel, Field, ValidationError
 from server.app.core.db import ensure_agent_tables, get_conn
 from server.app.core.llm import LLMError, chat_json, chat_with_tools, chat_with_tools_stream
 from server.app.models.agent import FollowupsBlock
+from server.app.services.agent_attachments import get_attachment
+from server.app.services.agent_onboarding import bind_session_student, run_attachment_profile_task
 from server.app.services.agent_tools import (
     AgentContext,
     TOOLS_BY_NAME,
     ToolError,
+    _student_exists,
     tool_schemas,
     validate_args,
 )
+from server.app.services.task_runner import submit_task_detached
 
 MAX_STEPS = 8
 POLL_TIMEOUT_S = 240
@@ -77,6 +81,8 @@ FOLLOWUP_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
 CONTRACT_FORBIDDEN_RE = re.compile(
     r"get_[a-z_]+|run_match|create_report|sync_profile_from_task|optimize_resume"
     r"|start_mock_interview|chat_with_tools|navigate"
+    r"|create_plan|regenerate_plan|update_profile_from_text|update_plan_task"
+    r"|search_jobs|refresh_direction_matrix|create_profile_from_upload"
     r"|allow_llm|tool_choice|stream_options|系统提示词"
     r"|match_result\s*#?\d*|interview_session\s*#?\d*|report\s*#\d+"
     r"|长尾归一|未归一|诚实拒绝|词表|岗位池|中性分"
@@ -88,9 +94,14 @@ _CONTRACT_FALLBACK = {
     "get_match_history": "匹配历史", "get_match_detail": "得分依据",
     "get_report_status": "报告状态", "get_plan_status": "计划进度",
     "get_plan_tasks": "计划任务", "get_interview_summary": "面试评估摘要",
+    "get_profile_status": "画像状态", "get_report_detail": "报告摘要",
     "run_match": "人岗匹配", "create_report": "生成报告",
     "sync_profile_from_task": "技能记入画像", "optimize_resume": "简历优化",
     "start_mock_interview": "模拟面试", "navigate": "页面跳转",
+    "create_plan": "生成成长计划", "regenerate_plan": "重新生成成长计划",
+    "update_profile_from_text": "补充画像信息", "update_plan_task": "更新计划任务",
+    "search_jobs": "搜索岗位", "refresh_direction_matrix": "更新方向推荐",
+    "create_profile_from_upload": "上传简历生成画像",
 }
 
 
@@ -413,6 +424,19 @@ def _poll_task(task_id: int, tool: str):
                     "详情路由": f"/prep?tab=resume&document_id={did}",
                     "依据": f"resume_document #{did}",
                 }
+            elif tool in ("create_plan", "regenerate_plan"):
+                pid = r.get("id")
+                payload = {
+                    "status": "done",
+                    "plan_id": pid,
+                    "student_id": r.get("student_id"),
+                    "标题": r.get("title", ""),
+                    "岗位": r.get("job_name", ""),
+                    "任务数": len(r.get("任务") or []),
+                    "进度": r.get("进度", {}),
+                    "详情路由": f"/plan?plan_id={pid}&student_id={r.get('student_id')}",
+                    "依据": "本次生成的成长计划",
+                }
             else:
                 payload = {"status": "done", **r}
             yield {"type": "poll_done", "payload": payload}
@@ -421,7 +445,7 @@ def _poll_task(task_id: int, tool: str):
             yield {"type": "poll_done", "payload": {"status": "error", "detail": task["error"]}}
             return
         if time.perf_counter() - started > POLL_TIMEOUT_S:
-            yield {"type": "poll_done", "payload": {"status": "error", "detail": "任务超时，请稍后在报告页查看"}}
+            yield {"type": "poll_done", "payload": {"status": "error", "detail": "任务超时，请稍后重试或到对应页面查看"}}
             return
         time.sleep(1.5)
 
@@ -441,7 +465,13 @@ def _persist_tool_result(session_id: int, call_id: str, tool_name: str, payload:
 # ---------- 循环主体 ----------
 
 
-def drive_session(session_id: int, approved_pending: bool = False, reject_note: str = ""):
+def drive_session(
+    session_id: int,
+    approved_pending: bool = False,
+    reject_note: str = "",
+    attachment_id: int | None = None,
+    user: dict | None = None,
+):
     """驱动一个 Agent 会话：生成器，逐个 yield SSE 事件 dict。"""
     session = _load_session(session_id)
     if session is None:
@@ -451,11 +481,10 @@ def drive_session(session_id: int, approved_pending: bool = False, reject_note: 
     ctx = AgentContext(
         default_student_id=session["student_id"],
         student_name="",
+        user=user,
     )
     student_row = None
     if ctx.default_student_id:
-        from server.app.services.agent_tools import _student_exists
-
         student_row = _student_exists(ctx.default_student_id)
         ctx.student_name = (student_row["name"] if student_row else "") or f"学生 {ctx.default_student_id}"
 
@@ -486,6 +515,81 @@ def drive_session(session_id: int, approved_pending: bool = False, reject_note: 
         session_id, after_id=summary_upto
     )
     schemas = tool_schemas()
+
+    # 输入框附件：确定性建档前置步骤（不交给 LLM 选工具），成功后继续处理用户文字意图
+    if attachment_id is not None:
+        tool_name = "create_profile_from_upload"
+        call_id = f"upload_{attachment_id}"
+        yield {"type": "tool_start", "tool": tool_name}
+        yield {"type": "tool_progress", "tool": tool_name, "stage": "正在校验简历附件", "progress": 5}
+        attachment = get_attachment(int(attachment_id))
+        err = ""
+        if attachment is None:
+            err = "简历附件不存在"
+        elif int(attachment.get("session_id") or 0) != int(session_id):
+            err = "简历附件不属于当前会话"
+        elif attachment.get("status") != "staged":
+            err = "该简历附件已处理或已失效，请重新上传"
+        elif attachment.get("user_id") is not None and (
+            not user or int(user.get("uid") or 0) != int(attachment["user_id"])
+        ):
+            err = "简历附件不属于当前用户"
+        calls = [{
+            "id": call_id,
+            "name": tool_name,
+            "arguments": json.dumps({"attachment_id": int(attachment_id)}, ensure_ascii=False),
+        }]
+        _add_message(session_id, "assistant", content="", tool_args=json.dumps(calls, ensure_ascii=False))
+        messages.append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{
+                "id": call_id,
+                "type": "function",
+                "function": {"name": tool_name, "arguments": calls[0]["arguments"]},
+            }],
+        })
+        if err:
+            tool_failures += 1
+            payload = {"status": "error", "detail": err}
+        else:
+            task_id = submit_task_detached(
+                "agent_profile_upload",
+                {"attachment_id": int(attachment_id)},
+                lambda progress: run_attachment_profile_task(int(attachment_id), progress),
+            )
+            payload = None
+            for event in _poll_task(task_id, tool_name):
+                if event["type"] == "poll_done":
+                    payload = event["payload"]
+                else:
+                    yield event
+            if payload is None:
+                payload = {"status": "error", "detail": "简历解析任务异常结束"}
+            if payload.get("status") == "done":
+                new_sid = int(payload["student_id"])
+                if int(session.get("student_id") or 0) != new_sid:
+                    bind_session_student(session_id, new_sid)
+                    session["student_id"] = new_sid
+                ctx.default_student_id = new_sid
+                row = _student_exists(new_sid)
+                ctx.student_name = (row["name"] if row else "") or f"学生 {new_sid}"
+                refreshed = _system_prompt(ctx)
+                if summary_text:
+                    refreshed += (
+                        "\n\n## 本会话早期对话摘要（较早轮次已压缩，原文仍保留在记录中）\n" + summary_text
+                    )
+                messages[0]["content"] = refreshed
+            else:
+                tool_failures += 1
+        result_text = _persist_tool_result(session_id, call_id, tool_name, payload)
+        messages.append({"role": "tool", "tool_call_id": call_id, "content": result_text})
+        yield {
+            "type": "tool_done",
+            "tool": tool_name,
+            "card_type": "profile",
+            "payload": payload,
+        }
 
     # 恢复确认暂停：执行或拒绝挂起的写操作
     if session["status"] == "awaiting_confirm":

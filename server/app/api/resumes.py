@@ -215,7 +215,6 @@ def apply_suggestion(
             raise HTTPException(status_code=400, detail="请填写你确实具备的真实内容后再重新生成")
         objective_override = None
         confirmed_supplements = [{"section": section, "text": text}]
-    update_suggestion_state(doc_id, index, "accepted")
     task_id = submit_task(
         background_tasks,
         "resume_optimize",

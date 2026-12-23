@@ -59,6 +59,48 @@
     </div>
   </div>
 
+  <!-- 任务卡：画像状态 / 简历建档 / 文字补充 -->
+  <div v-else-if="m.kind === 'profile'" class="ap-card">
+    <div class="tc-head">{{ m.payload.操作 || '我的画像' }}<span class="tc-state ok">完成</span></div>
+    <div class="tc-row">
+      <span class="k">{{ m.payload.姓名 || '我的画像' }}</span>
+      <span class="v">{{ m.payload.学历 || '学历未填' }} · {{ m.payload.专业 || '专业未填' }}</span>
+    </div>
+    <div class="tc-row">
+      <span class="k">完整度 / 竞争力</span>
+      <span class="v">{{ m.payload.完整度 ?? '-' }}% / {{ m.payload.竞争力 ?? '-' }}</span>
+    </div>
+    <div class="tc-dim" v-if="m.payload.技能摘录?.length">
+      <span v-for="s in m.payload.技能摘录.slice(0, 4)" :key="s">{{ s }}</span>
+    </div>
+    <div class="tc-row" v-if="m.payload.提示">
+      <span class="k">{{ m.payload.提示 }}</span>
+    </div>
+    <div class="tc-link" v-if="m.payload.详情路由">
+      <a @click="router.push(m.payload.详情路由)">查看我的画像</a>
+    </div>
+  </div>
+
+  <!-- 任务卡：成长计划 -->
+  <div v-else-if="m.kind === 'plan'" class="ap-card">
+    <div class="tc-head">成长计划<span class="tc-state ok">完成</span></div>
+    <div class="tc-row">
+      <span class="k">{{ m.payload.标题 || '成长计划' }}</span>
+      <span class="v">{{ m.payload.岗位 || '' }}</span>
+    </div>
+    <div class="tc-row" v-if="m.payload.任务标题">
+      <span class="k">{{ m.payload.任务标题 }}</span>
+      <span class="v">{{ m.payload.任务状态 === 'done' ? '已完成' : '待完成' }}</span>
+    </div>
+    <div class="tc-row" v-if="m.payload.进度">
+      <span class="k">进度</span>
+      <span class="v">{{ m.payload.进度.完成 }}/{{ m.payload.进度.总数 }}</span>
+    </div>
+    <div class="tc-link" v-if="m.payload.详情路由">
+      <a @click="router.push(m.payload.详情路由)">打开成长计划</a>
+    </div>
+  </div>
+
   <!-- 任务卡：简历优化 Skill 产物 -->
   <div v-else-if="m.kind === 'resume'" class="ap-card">
     <div class="tc-head">简历优化<span class="tc-state ok">完成</span></div>

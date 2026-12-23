@@ -100,8 +100,8 @@
                 <el-tag v-if="detail.diff?.rejected?.length" type="danger" effect="plain">
                   因缺少原文依据未采用 {{ detail.diff.rejected.length }} 处
                 </el-tag>
-                <el-tag v-if="detail.diff?.suggestions?.length" type="warning" effect="plain">
-                  待确认建议 {{ detail.diff.suggestions.length }} 条
+                <el-tag v-if="pendingSuggestions.length" type="warning" effect="plain">
+                  待确认建议 {{ pendingSuggestions.length }} 条
                 </el-tag>
               </div>
 

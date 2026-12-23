@@ -193,7 +193,7 @@ RESOURCE_REGISTRY: list[dict] = [
         "说明": "LoRA、QLoRA 等参数高效微调方法的官方用法与示例。",
     },
     {
-        "keywords": ("agent", "mcp", "tool calling", "工具调用", "react"),
+        "keywords": ("agent", "mcp", "tool calling", "工具调用", "react agent", "reactagent", "react 模式", "react模式"),
         "名称": "Model Context Protocol 官方文档",
         "类型": "官方文档",
         "链接": "https://modelcontextprotocol.io/introduction",
@@ -241,7 +241,8 @@ def _hit(text: str, keyword: str) -> bool:
     kw = (keyword or "").lower()
     if not kw:
         return False
-    if kw.isascii() and len(kw) <= 3:
+    if kw.isascii():
+        # ASCII 技能名统一词边界，避免 Java 命中 JavaScript、React 命中 reactive
         return re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", text) is not None
     return kw in text
 

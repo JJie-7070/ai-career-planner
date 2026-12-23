@@ -175,13 +175,23 @@ export const agentConfirm = (payload, opts = {}) =>
     body: JSON.stringify(payload),
     signal: opts.signal,
   })
+export const uploadAgentAttachment = (file, { sessionId, studentId, mode = 'new' } = {}) => {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('mode', mode)
+  if (sessionId) form.append('session_id', String(sessionId))
+  if (studentId) form.append('student_id', String(studentId))
+  return http.post('/agent/attachments/resume', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+}
 export const agentHistory = (sessionId, studentId) =>
   http.get(`/agent/session/${sessionId}`, { params: studentId ? { student_id: studentId } : {} })
 // 会话列表 / 删除（工作台第二批改造）；chat/confirm 支持传 signal 供切换会话时中断 SSE
 export const agentSessions = (studentId) =>
   http.get('/agent/sessions', { params: { student_id: studentId } })
 export const agentDeleteSession = (sessionId, studentId) =>
-  http.delete(`/agent/sessions/${sessionId}`, { params: { student_id: studentId } })
+  http.delete(`/agent/sessions/${sessionId}`, { params: studentId ? { student_id: studentId } : {} })
 export const agentRenameSession = (sessionId, payload) =>
   http.patch(`/agent/sessions/${sessionId}`, payload)
 

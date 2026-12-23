@@ -23,16 +23,41 @@ from server.app.models.agent import (
     MatchRunArgs,
     MockInterviewArgs,
     NavigateArgs,
+    PlanCreateArgs,
+    PlanRegenerateArgs,
+    PlanTaskUpdateArgs,
+    ProfileStatusArgs,
+    ProfileTextArgs,
+    RefreshMatrixArgs,
     ReportCreateArgs,
+    ReportDetailArgs,
     ResumeOptimizeArgs,
+    SearchJobsArgs,
     StudentRef,
     TaskRef,
 )
-from server.app.services.insights import get_matrix, is_it_job
-from server.app.services.learning_plan import get_plan, list_plans, sync_task_to_profile
+from server.app.services.insights import get_matrix, is_it_job, run_matrix_task
+from server.app.services.learning_plan import (
+    collect_seeds,
+    create_plan as create_plan_service,
+    get_plan,
+    last_profile_updated,
+    list_plans,
+    sync_task_to_profile,
+    update_task_fields,
+    update_task_status,
+)
 from server.app.services.match_store import save_match_result
 from server.app.services.matching import run_match
-from server.app.services.report import check_completeness, generate_report, list_reports, save_report
+from server.app.services.profile_supplement import supplement_profile_from_text
+from server.app.services.report import (
+    check_completeness,
+    generate_report,
+    get_report,
+    list_reports,
+    save_report,
+)
+from server.app.services.resume_store import latest_upload
 from server.app.services.task_runner import submit_task_detached
 
 
@@ -143,6 +168,9 @@ def register_tool(
 class AgentContext:
     default_student_id: int | None = None
     student_name: str = ""
+    user: dict | None = None
+    # 仅测试/内部工具直调允许显式传学生 ID；生产请求默认关闭，无当前学生时拒绝学生级工具
+    allow_explicit_student: bool = False
 
 
 # ---------- 实体解析 ----------
@@ -152,12 +180,25 @@ def _student_exists(student_id: int) -> dict | None:
     conn = get_conn()
     try:
         row = conn.execute(
-            "SELECT id, name, profile_json, completeness, competitiveness FROM students WHERE id = ?",
+            "SELECT id, name, profile_json, completeness, competitiveness, user_id"
+            " FROM students WHERE id = ?",
             (int(student_id),),
         ).fetchone()
     finally:
         conn.close()
     return dict(row) if row else None
+
+
+def _assert_student_owned(student: dict, ctx: AgentContext) -> None:
+    """工具层学生归属校验：登录用户仅能操作自己的画像；匿名仅能操作未绑定档案。"""
+    owner = student.get("user_id")
+    uid = int(ctx.user["uid"]) if ctx.user and ctx.user.get("uid") else None
+    if owner is None:
+        if uid is not None:
+            raise ToolError("该学生画像不属于当前账号，禁止访问")
+        return
+    if uid is None or int(owner) != int(uid):
+        raise ToolError("该学生画像不属于当前账号，禁止访问")
 
 
 def _resolve_student(args: StudentRef, ctx: AgentContext) -> int:
@@ -171,9 +212,13 @@ def _resolve_student(args: StudentRef, ctx: AgentContext) -> int:
     else:
         sid = args.student_id
     if not sid:
-        raise ToolError("未指定学生且无当前学生上下文，请让用户先在工作台选择学生")
-    if _student_exists(sid) is None:
+        raise ToolError("当前没有可用的学生画像，请先创建或选择画像后再操作")
+    student = _student_exists(sid)
+    if student is None:
         raise ToolError(f"学生不存在：{sid}，请核对后重试")
+    if not ctx.default_student_id and not ctx.allow_explicit_student:
+        raise ToolError("当前没有可用的学生画像，请先创建或选择画像后再操作")
+    _assert_student_owned(student, ctx)
     return int(sid)
 
 
@@ -399,8 +444,13 @@ def h_match_detail(args: MatchDetailArgs, ctx: AgentContext, emit) -> dict:
         conn.close()
     if row is None:
         raise ToolError(f"匹配记录不存在：{args.match_id}")
+    if not ctx.default_student_id:
+        raise ToolError("当前没有可用的学生画像，请先创建或选择画像后再操作")
     if row["student_id"] != ctx.default_student_id:
         raise ToolError(f"匹配记录 {args.match_id} 不属于当前学生，禁止查看")
+    student = _student_exists(ctx.default_student_id)
+    if student is not None:
+        _assert_student_owned(student, ctx)
     result = json.loads(row["result_json"] or "{}")
     dims = {d["维度"]: _num(d["得分"]) for d in result.get("dimensions", [])}
     skills = result.get("技能匹配", {})
@@ -656,7 +706,7 @@ def h_sync_profile(args: TaskRef, ctx: AgentContext, emit) -> dict:
     try:
         ensure_learning_tables(conn)
         row = conn.execute(
-            "SELECT p.student_id FROM learning_tasks t JOIN learning_plans p ON p.id = t.plan_id"
+            "SELECT p.student_id, p.status FROM learning_tasks t JOIN learning_plans p ON p.id = t.plan_id"
             " WHERE t.id = ?",
             (int(args.task_id),),
         ).fetchone()
@@ -664,12 +714,345 @@ def h_sync_profile(args: TaskRef, ctx: AgentContext, emit) -> dict:
         conn.close()
     if row is None:
         raise ToolError(f"学习任务不存在：{args.task_id}")
-    if ctx.default_student_id and row["student_id"] != ctx.default_student_id:
+    if not ctx.default_student_id:
+        raise ToolError("当前没有可用的学生画像，请先创建或选择画像后再操作")
+    if row["student_id"] != ctx.default_student_id:
         raise ToolError(f"任务 {args.task_id} 不属于当前学生，禁止同步")
+    if row["status"] == "archived":
+        raise ToolError("旧计划只能查看，不能把任务技能记入画像")
+    student = _student_exists(ctx.default_student_id)
+    if student is not None:
+        _assert_student_owned(student, ctx)
     try:
         return sync_task_to_profile(args.task_id)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
+
+
+# ---------- 全流程增强工具 ----------
+
+
+def _profile_card(student_id: int, action: str, extra: dict | None = None) -> dict:
+    row = _student_exists(student_id)
+    profile = {}
+    if row:
+        try:
+            profile = json.loads(row.get("profile_json") or "{}")
+        except (ValueError, TypeError):
+            profile = {}
+    payload = {
+        "status": "done",
+        "student_id": student_id,
+        "操作": action,
+        "姓名": profile.get("姓名") or (row.get("name") if row else ""),
+        "学历": profile.get("学历") or "",
+        "专业": profile.get("专业") or "",
+        "完整度": _num(row.get("completeness")) if row else None,
+        "竞争力": _num(row.get("competitiveness")) if row else None,
+        "技能摘录": list(profile.get("专业技能") or [])[:8],
+        "原始简历已保存": latest_upload(student_id) is not None,
+        "详情路由": f"/student?student_id={student_id}",
+        "依据": "当前学生画像",
+    }
+    if extra:
+        payload.update(extra)
+    return payload
+
+
+@register_tool(
+    "get_profile_status",
+    "查询当前学生画像状态（完整度/竞争力/原始简历/计划是否基于旧画像）",
+    ProfileStatusArgs,
+    card_type="profile",
+)
+def h_profile_status(args: ProfileStatusArgs, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    plans = list_plans(sid)
+    active = [p for p in plans if p.get("status") == "active"]
+    extra = {
+        "画像更新时间": last_profile_updated(sid),
+        "当前计划是否基于旧画像": any(bool(p.get("stale")) for p in active),
+        "计划数": len(plans),
+        "提示": "画像已更新，建议重新计算方向推荐或复测" if any(bool(p.get("stale")) for p in active) else "",
+    }
+    return _profile_card(sid, "画像状态", extra)
+
+
+@register_tool(
+    "update_profile_from_text",
+    "用文字补充学生画像事实（写操作，需用户确认；只抽取用户明确陈述，不编造）",
+    ProfileTextArgs,
+    requires_confirm=True,
+    card_type="profile",
+)
+def h_update_profile_text(args: ProfileTextArgs, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    try:
+        res = supplement_profile_from_text(sid, args.text)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"补充内容抽取失败：{exc}") from exc
+    action = "补充画像" if res.get("updated") else "画像未变更"
+    extra = {
+        k: res.get(k)
+        for k in ("提示", "新增", "更新字段", "完整度", "竞争力", "详情路由")
+        if res.get(k) is not None
+    }
+    return _profile_card(sid, action, extra)
+
+
+def _start_plan_task(
+    sid: int,
+    job: dict,
+    weekly_hours: int,
+    extra_skills: list[str] | None = None,
+    fallback_skills: list[str] | None = None,
+) -> dict:
+    job_code = job["职位编码"]
+    job_name = job.get("职位名称", "")
+    extra = [str(x).strip() for x in (extra_skills or []) if str(x).strip()]
+    bundle = collect_seeds(sid, job_code, None, extra or None)
+    if not bundle["seeds"] and fallback_skills:
+        extra = [str(x).strip() for x in fallback_skills if str(x).strip()]
+        bundle = collect_seeds(sid, job_code, None, extra or None)
+    if not bundle["seeds"]:
+        raise ToolError("暂无可用播种源：请先完成一次匹配、生成报告，或提供要补齐的技能")
+    def _task(progress):
+        result = create_plan_service(sid, job_code, int(weekly_hours), extra_skills=extra or None)
+        return {**result, "job_name": job_name}
+    task_id = submit_task_detached(
+        "plan_create",
+        {"student_id": sid, "job_code": job_code, "weekly_hours": int(weekly_hours)},
+        _task,
+    )
+    return {
+        "status": "started",
+        "task_id": task_id,
+        "岗位": job_name,
+        "每周小时": int(weekly_hours),
+    }
+
+
+@register_tool(
+    "create_plan",
+    "为学生生成成长计划（写操作，需用户确认；异步约 10-20 秒；同岗位现有当前计划会转为旧计划）",
+    PlanCreateArgs,
+    requires_confirm=True,
+    async_task=True,
+    card_type="plan",
+)
+def h_create_plan(args: PlanCreateArgs, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    job = _resolve_job(args.job_code, args.job_keyword)
+    ambiguous = _maybe_ambiguous(job)
+    if ambiguous:
+        return ambiguous
+    return _start_plan_task(sid, job, int(args.weekly_hours), args.extra_skills)
+
+
+@register_tool(
+    "regenerate_plan",
+    "重新生成成长计划（写操作，需用户确认；异步约 10-20 秒；旧同岗位计划会转为旧计划）",
+    PlanRegenerateArgs,
+    requires_confirm=True,
+    async_task=True,
+    card_type="plan",
+)
+def h_regenerate_plan(args: PlanRegenerateArgs, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    weekly = args.weekly_hours
+    job = None
+    fallback_skills: list[str] = []
+    if args.plan_id is not None:
+        plan = get_plan(int(args.plan_id))
+        if plan is None:
+            raise ToolError(f"成长计划不存在：{args.plan_id}")
+        if int(plan["student_id"]) != sid:
+            raise ToolError(f"计划 {args.plan_id} 不属于当前学生，禁止重新生成")
+        weekly = int(weekly or plan.get("weekly_hours") or 10)
+        for t in plan.get("任务") or []:
+            for sk in t.get("skill_tags") or []:
+                if sk not in fallback_skills:
+                    fallback_skills.append(sk)
+        if not fallback_skills:
+            fallback_skills = [str(t.get("事项") or "")[:60] for t in (plan.get("任务") or []) if t.get("事项")][:8]
+        if plan.get("job_code"):
+            job = _resolve_job(plan["job_code"], "")
+        else:
+            job = _resolve_job(args.job_code, args.job_keyword)
+    else:
+        weekly = int(weekly or 10)
+        job = _resolve_job(args.job_code, args.job_keyword)
+    ambiguous = _maybe_ambiguous(job)
+    if ambiguous:
+        return ambiguous
+    return _start_plan_task(sid, job, int(weekly), fallback_skills=fallback_skills)
+
+
+@register_tool(
+    "update_plan_task",
+    "修改成长计划任务状态或内容（写操作，需用户确认；不自动同步画像）",
+    PlanTaskUpdateArgs,
+    requires_confirm=True,
+    card_type="plan",
+)
+def h_update_plan_task(args: PlanTaskUpdateArgs, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    conn = get_conn()
+    try:
+        ensure_learning_tables(conn)
+        row = conn.execute(
+            "SELECT p.id AS plan_id, p.student_id, p.status AS plan_status, p.job_code,"
+            " j.职位名称 AS job_name"
+            " FROM learning_tasks t JOIN learning_plans p ON p.id = t.plan_id"
+            " LEFT JOIN jobs j ON j.职位编码 = p.job_code WHERE t.id = ?",
+            (int(args.task_id),),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise ToolError(f"学习任务不存在：{args.task_id}")
+    if int(row["student_id"]) != sid:
+        raise ToolError(f"任务 {args.task_id} 不属于当前学生，禁止修改")
+    if row["plan_status"] == "archived":
+        raise ToolError("旧计划只能查看，不能修改任务")
+    payload: dict = {}
+    for key in ("title", "事项", "阶段", "验收项", "资源起点"):
+        val = getattr(args, key)
+        if val is not None:
+            payload[key] = val
+    if not payload and args.status is None:
+        raise ToolError("未提供要修改的任务字段")
+    try:
+        data = update_task_fields(int(row["plan_id"]), int(args.task_id), payload) if payload else None
+        if args.status is not None:
+            data = update_task_status(int(row["plan_id"]), int(args.task_id), args.status)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    if data is None:
+        raise ToolError(f"学习任务不存在：{args.task_id}")
+    task = next((t for t in data.get("任务", []) if int(t["id"]) == int(args.task_id)), {})
+    return {
+        "status": "done",
+        "plan_id": int(row["plan_id"]),
+        "student_id": sid,
+        "标题": data.get("title", ""),
+        "岗位": row["job_name"] or row["job_code"] or "",
+        "任务标题": task.get("标题", ""),
+        "任务状态": task.get("status", ""),
+        "任务数": len(data.get("任务", [])),
+        "进度": data.get("进度", {}),
+        "详情路由": f"/plan?plan_id={int(row['plan_id'])}&student_id={sid}",
+        "依据": "更新后的成长计划",
+    }
+
+
+@register_tool(
+    "search_jobs",
+    "按关键词搜索有画像的岗位候选（只读；多候选时请让用户选择，不要替用户猜）",
+    SearchJobsArgs,
+)
+def h_search_jobs(args: SearchJobsArgs, ctx: AgentContext, emit) -> dict:
+    rows = _search_jobs(args.keyword, limit=int(args.limit))
+    if not rows:
+        return {"提示": f"未找到关键词“{args.keyword}”对应的有画像岗位", "岗位": []}
+    return {
+        "岗位": [
+            {
+                "职位编码": r["职位编码"],
+                "职位名称": r["职位名称"],
+                "公司全称": r.get("公司全称", ""),
+                "薪资范围": r.get("薪资范围", ""),
+            }
+            for r in rows
+        ],
+        "依据": "岗位画像库",
+    }
+
+
+@register_tool(
+    "get_report_detail",
+    "读取最近或指定生涯报告的正文摘要（用于解释与追问，只读）",
+    ReportDetailArgs,
+    card_type="report",
+)
+def h_report_detail(args: ReportDetailArgs, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    report_id = args.report_id
+    if report_id is None:
+        items = list_reports(sid)
+        if not items:
+            raise ToolError("当前学生还没有生涯报告，请先生成一份")
+        report_id = int(items[0]["id"])
+    data = get_report(int(report_id))
+    if data is None:
+        raise ToolError(f"报告不存在：{report_id}")
+    if int(data["student_id"]) != sid:
+        raise ToolError(f"报告 {report_id} 不属于当前学生，禁止查看")
+    content = data.get("report") or {}
+    analysis = content.get("匹配分析") or {}
+    goal = content.get("职业目标与路径") or {}
+    evaluation = content.get("评估与调整") or {}
+    plan = []
+    for stage in (content.get("行动计划") or [])[:3]:
+        actions = stage.get("行动项") or []
+        plan.append({
+            "阶段": stage.get("阶段", ""),
+            "周期": stage.get("周期", ""),
+            "事项": [str(a.get("事项", ""))[:80] for a in actions[:4] if isinstance(a, dict)],
+        })
+    return {
+        "status": "done",
+        "报告id": data["id"],
+        "complete": bool((data.get("completeness") or {}).get("complete", True)),
+        "标题": content.get("标题") or data.get("title") or "",
+        "岗位": data.get("职位名称") or data.get("job_code") or "",
+        "公司": data.get("公司全称") or "",
+        "生成时间": (data.get("created_at") or "")[:16],
+        "学生概况": str(content.get("学生概况") or "")[:300],
+        "匹配等级": analysis.get("匹配等级", ""),
+        "优势": (analysis.get("优势") or [])[:4],
+        "短板": (analysis.get("短板") or [])[:4],
+        "目标岗位": goal.get("目标岗位", ""),
+        "路径说明": str(goal.get("路径说明") or "")[:300],
+        "行动计划": plan,
+        "评估周期": evaluation.get("评估周期", ""),
+        "指标": (evaluation.get("指标") or [])[:5],
+        "详情路由": f"/reports?report_id={data['id']}",
+        "依据": "本次报告",
+    }
+
+
+@register_tool(
+    "refresh_direction_matrix",
+    "重新计算方向推荐矩阵（写操作，需用户确认；纯本地确定性计算，不调用 AI）",
+    RefreshMatrixArgs,
+    requires_confirm=True,
+    async_task=True,
+    card_type="directions",
+)
+def h_refresh_matrix(args: RefreshMatrixArgs, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+
+    def _task(progress):
+        res = run_matrix_task(progress, limit_students=50)
+        m = get_matrix()
+        idx = next((i for i, s in enumerate(m.get("学生") or []) if s.get("student_id") == sid), None)
+        rows = []
+        if idx is not None:
+            rows = [
+                {"岗位": j["职位名称"], "分数": _num(m["matrix"][idx][k])}
+                for k, j in enumerate(m.get("岗位") or [])
+                if m["matrix"][idx][k] is not None
+            ]
+            rows.sort(key=lambda r: r["分数"], reverse=True)
+        return {"提示": "方向推荐已更新", "方向推荐": rows[:4], "组合数": res.get("组合数", 0)}
+
+    task_id = submit_task_detached(
+        "matrix_precompute", {"limit_students": 50}, _task
+    )
+    return {"status": "started", "task_id": task_id, "提示": "正在重新计算方向推荐"}
 
 
 ROUTES = {

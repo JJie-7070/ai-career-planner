@@ -352,6 +352,7 @@ AGENT_DDL = """
 CREATE TABLE IF NOT EXISTS agent_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     student_id INTEGER,
+    user_id INTEGER DEFAULT NULL,
     title TEXT DEFAULT '',
     status TEXT NOT NULL DEFAULT 'running',
     pending_tool TEXT DEFAULT '',
@@ -377,10 +378,25 @@ CREATE TABLE IF NOT EXISTS agent_messages (
     created_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_am_session ON agent_messages(session_id, id);
+CREATE TABLE IF NOT EXISTS agent_attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    user_id INTEGER DEFAULT NULL,
+    file_name TEXT DEFAULT '',
+    file_path TEXT DEFAULT '',
+    text_json TEXT DEFAULT '',
+    mode TEXT DEFAULT 'new',
+    student_id INTEGER DEFAULT 0,
+    status TEXT DEFAULT 'staged',
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    consumed_at TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_aa_session ON agent_attachments(session_id, id);
 """
 
-# 老库轻迁移：上下文治理与会话质量观测列（阶段 B）
+# 老库轻迁移：上下文治理与会话质量观测列（阶段 B）+ 会话用户归属
 _AGENT_SESSION_MIGRATIONS = (
+    ("user_id", "INTEGER DEFAULT NULL"),
     ("title", "TEXT DEFAULT ''"),
     ("summary", "TEXT DEFAULT ''"),
     ("summary_upto_id", "INTEGER DEFAULT 0"),
@@ -392,9 +408,12 @@ _AGENT_SESSION_MIGRATIONS = (
 
 
 def ensure_agent_tables(conn: sqlite3.Connection) -> None:
-    """确保 Agent 会话两表存在（幂等）；老库补摘要与观测列。"""
+    """确保 Agent 会话/消息/附件表存在（幂等）；老库补摘要、观测与归属列。"""
     conn.executescript(AGENT_DDL)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(agent_sessions)")}
     for name, ddl in _AGENT_SESSION_MIGRATIONS:
         if name not in cols:
             conn.execute(f"ALTER TABLE agent_sessions ADD COLUMN {name} {ddl}")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_as_user ON agent_sessions(user_id, updated_at)"
+    )

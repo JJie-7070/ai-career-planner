@@ -110,6 +110,25 @@ def main() -> None:
                     "UPDATE reports SET content_json = ? WHERE id = ?",
                     (after, row["id"]),
                 )
+                try:
+                    vrows = conn.execute(
+                        "SELECT id, content_json FROM report_versions WHERE report_id = ?",
+                        (row["id"],),
+                    ).fetchall()
+                except Exception:  # noqa: BLE001 老库无版本表时跳过
+                    vrows = []
+                for vrow in vrows:
+                    try:
+                        vcontent = json.loads(vrow["content_json"])
+                    except (json.JSONDecodeError, TypeError):
+                        continue
+                    vupdated = _replace_term(vcontent)
+                    vafter = json.dumps(vupdated, ensure_ascii=False)
+                    if vafter != (vrow["content_json"] or ""):
+                        conn.execute(
+                            "UPDATE report_versions SET content_json = ? WHERE id = ?",
+                            (vafter, vrow["id"]),
+                        )
         if not args.dry_run:
             conn.commit()
     finally:

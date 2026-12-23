@@ -319,7 +319,7 @@ class TestExecution:
             conn.close()
         spec = TOOLS_BY_NAME["run_match"]
         args = validate_args(spec, json.dumps({"student_id": seeded_student, "job_keyword": "测试"}))
-        payload = spec.handler(args, AgentContext(), lambda e: None)
+        payload = spec.handler(args, AgentContext(default_student_id=seeded_student), lambda e: None)
         assert payload["status"] == "ambiguous" and len(payload["候选岗位"]) >= 2
 
 
