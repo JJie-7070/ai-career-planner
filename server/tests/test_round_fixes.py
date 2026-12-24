@@ -255,3 +255,58 @@ class TestJobPathsEndpoint:
 
         client = TestClient(app)
         assert client.get("/api/jobs/graph").status_code == 404
+
+
+class TestStudentProgressEndpoint:
+    """顶部核心链路步骤条的数据事实接口。"""
+
+    def _seed_student(self, user_id=None):
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "INSERT INTO students (name, input_type, profile_json, completeness, competitiveness, user_id)"
+                " VALUES ('链路测试', 'form', ?, 60, 40, ?)",
+                (json.dumps({"专业技能": ["Python：熟悉"]}, ensure_ascii=False), user_id),
+            )
+            sid = int(cur.lastrowid)
+            conn.commit()
+            return sid
+        finally:
+            conn.close()
+
+    def test_progress_reflects_profile_match_report_facts(self):
+        from fastapi.testclient import TestClient
+        from server.app.core.db import ensure_match_results_table
+        from server.app.main import app
+
+        sid = self._seed_student()
+        client = TestClient(app)
+        data = client.get(f"/api/students/{sid}/progress").json()
+        assert data == {"student_id": sid, "has_profile": True, "has_match": False, "has_report": False}
+
+        conn = get_conn()
+        try:
+            ensure_match_results_table(conn)
+            conn.execute(
+                "INSERT INTO match_results (student_id, job_code, source, weights_json, result_json, total, grade)"
+                " VALUES (?, 'J1', 'single', '{}', '{}', 50, '较低')",
+                (sid,),
+            )
+            conn.execute(
+                "INSERT INTO reports (student_id, job_code, title, content_json, completeness_json)"
+                " VALUES (?, 'J1', '报告', '{}', '{}')",
+                (sid,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        data2 = client.get(f"/api/students/{sid}/progress").json()
+        assert data2["has_match"] is True and data2["has_report"] is True
+
+    def test_progress_enforces_ownership(self):
+        from fastapi.testclient import TestClient
+        from server.app.main import app
+
+        sid = self._seed_student(user_id=1)
+        client = TestClient(app)
+        assert client.get(f"/api/students/{sid}/progress").status_code == 403

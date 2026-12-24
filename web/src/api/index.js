@@ -101,6 +101,7 @@ export const uploadResume = (file) => {
 }
 export const submitProfile = (form) => http.post('/students/profile', form)
 export const getStudent = (id) => http.get(`/students/${id}`)
+export const getStudentProgress = (id) => http.get(`/students/${id}/progress`)
 export const listStudents = (keyword) =>
   http.get('/students', { params: keyword ? { keyword } : {} })
 export const deleteStudent = (id) => http.delete(`/students/${id}`)

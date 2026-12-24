@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 
-const { pushMock, warningMock, routeState } = vi.hoisted(() => ({
+const { pushMock, warningMock, routeState, progressMock } = vi.hoisted(() => ({
   pushMock: vi.fn(),
   warningMock: vi.fn(),
   routeState: { name: 'student' },
+  progressMock: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -14,6 +15,10 @@ vi.mock('vue-router', () => ({
 
 vi.mock('element-plus', () => ({
   ElMessage: { warning: warningMock },
+}))
+
+vi.mock('../../api', () => ({
+  getStudentProgress: progressMock,
 }))
 
 const stepStub = {
@@ -26,58 +31,65 @@ const stubs = {
   'el-step': stepStub,
 }
 
-async function mountSteps() {
-  const { clearFlow, setFlow } = await import('../../composables/useFlow.js')
+async function mountSteps(facts = {}) {
+  const { clearFlow } = await import('../../composables/useFlow.js')
+  const { setCurrentStudent } = await import('../../composables/useStudent.js')
   clearFlow()
-  return { setFlow, ...(await mountStepsRaw()) }
-}
-
-async function mountStepsRaw() {
+  setCurrentStudent(facts.student_id || null)
+  progressMock.mockReset()
+  progressMock.mockResolvedValue({
+    student_id: facts.student_id || 0,
+    has_profile: !!facts.has_profile,
+    has_match: !!facts.has_match,
+    has_report: !!facts.has_report,
+  })
   const FlowSteps = (await import('../FlowSteps.vue')).default
-  return { wrapper: mount(FlowSteps, { global: { stubs } }) }
+  const wrapper = mount(FlowSteps, { global: { stubs } })
+  await flushPromises()
+  return { wrapper }
 }
 
 function statuses(wrapper) {
   return wrapper.findAll('.step').map((n) => n.attributes('data-status'))
 }
 
-describe('FlowSteps 主链路步骤条', () => {
+describe('FlowSteps 核心链路步骤条（3 节点）', () => {
   beforeEach(() => {
     pushMock.mockReset()
     warningMock.mockReset()
     routeState.name = 'student'
   })
 
-  it('未完成学生画像时，匹配/报告页前置校验拦截并提示', async () => {
-    const { wrapper, setFlow } = await mountSteps()
-    routeState.name = 'student'
-    await wrapper.vm.$nextTick()
-    // 学生与匹配步骤处于未完成态
-    const matchBtn = wrapper.findAll('.step')[2]
-    await matchBtn.trigger('click')
-    expect(warningMock).toHaveBeenCalledWith(expect.stringContaining('学生画像'))
-    expect(pushMock).not.toHaveBeenCalled()
-    setFlow({})
-  })
-
-  it('完成前置项后状态转为 success，点击可跳转', async () => {
-    const { wrapper, setFlow } = await mountSteps()
-    setFlow({ student_id: 6, match_done: true, report_done: true })
-    routeState.name = 'match'
-    await wrapper.vm.$nextTick()
-    const list = statuses(wrapper)
-    expect(list[0]).toBe('success') // 我的画像
-    expect(list[2]).toBe('success') // 人岗匹配
-    expect(list[3]).toBe('success') // 生涯报告
-    const reportBtn = wrapper.findAll('.step')[3]
-    await reportBtn.trigger('click')
-    expect(pushMock).toHaveBeenCalledWith('/reports')
-  })
-
-  it('当前处于未完成前置的匹配页时标记为 error', async () => {
-    routeState.name = 'match'
+  it('仅渲染我的画像/人岗匹配/生涯报告三个核心节点', async () => {
     const { wrapper } = await mountSteps()
-    await wrapper.vm.$nextTick()
-    expect(statuses(wrapper)[2]).toBe('error')
+    expect(wrapper.findAll('.step').map((n) => n.text())).toEqual(['我的画像', '人岗匹配', '生涯报告'])
+  })
+
+  it('无画像时点击匹配被拦截，未完成节点不显示 error', async () => {
+    const { wrapper } = await mountSteps()
+    expect(statuses(wrapper)).toEqual(['process', 'wait', 'wait'])
+    await wrapper.findAll('.step')[1].trigger('click')
+    expect(warningMock).toHaveBeenCalledWith(expect.stringContaining('我的画像'))
+    expect(pushMock).not.toHaveBeenCalled()
+  })
+
+  it('只有画像时点击报告被前置拦截，直接进入报告页显示进行中而非报错', async () => {
+    const { wrapper } = await mountSteps({ student_id: 6, has_profile: true })
+    expect(statuses(wrapper)).toEqual(['success', 'wait', 'wait'])
+    await wrapper.findAll('.step')[2].trigger('click')
+    expect(warningMock).toHaveBeenCalledWith(expect.stringContaining('人岗匹配'))
+    expect(pushMock).not.toHaveBeenCalled()
+
+    routeState.name = 'reports'
+    const { wrapper: direct } = await mountSteps({ student_id: 6, has_profile: true })
+    expect(statuses(direct)).toEqual(['success', 'wait', 'process'])
+  })
+
+  it('状态由后端事实驱动，不依赖 sessionStorage 流程状态', async () => {
+    routeState.name = 'match'
+    const { wrapper } = await mountSteps({ student_id: 6, has_profile: true, has_match: true, has_report: true })
+    expect(statuses(wrapper)).toEqual(['success', 'success', 'success'])
+    await wrapper.findAll('.step')[2].trigger('click')
+    expect(pushMock).toHaveBeenCalledWith('/reports')
   })
 })

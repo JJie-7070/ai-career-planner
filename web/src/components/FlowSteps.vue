@@ -16,59 +16,77 @@
 </template>
 
 <script setup>
-// 流程步骤条（7 项菜单主链路）：状态由真实完成情况驱动，未完成前置项提示并留在本页
-import { computed } from 'vue'
+// 核心链路步骤条（仅保留 3 个有真实完成态的节点）：状态以后端事实为准，不依赖 sessionStorage
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { getStudentProgress } from '../api'
 import { flow } from '../composables/useFlow'
+import { currentStudentId } from '../composables/useStudent'
 
 const route = useRoute()
 const router = useRouter()
 
 const steps = [
   { name: 'student', path: '/student', title: '我的画像', desc: '上传/更新画像' },
-  { name: 'explore', path: '/explore', title: '探方向', desc: '方向推荐与市场需求' },
-  { name: 'match', path: '/match', title: '人岗匹配', desc: '四方面评分与依据', need: '学生画像' },
-  { name: 'reports', path: '/reports', title: '生涯报告', desc: '目标路径与行动计划', need: '学生画像 + 人岗匹配' },
-  { name: 'prep', path: '/prep', title: '求职准备', desc: '简历优化与模拟面试' },
-  { name: 'plan', path: '/plan', title: '成长计划', desc: '补技能与复测' },
+  { name: 'match', path: '/match', title: '人岗匹配', desc: '四方面评分与依据', need: '我的画像' },
+  { name: 'reports', path: '/reports', title: '生涯报告', desc: '目标路径与行动计划', need: '人岗匹配' },
 ]
 
-const studentDone = computed(() => !!flow.student_id)
-const matchDone = computed(() => studentDone.value && !!flow.match_done)
+const progress = ref({ has_profile: false, has_match: false, has_report: false })
+let seq = 0
+
+const loadProgress = async () => {
+  const sid = Number(currentStudentId.value || 0)
+  const my = ++seq
+  if (!sid) {
+    progress.value = { has_profile: false, has_match: false, has_report: false }
+    return
+  }
+  try {
+    const data = await getStudentProgress(sid)
+    if (my !== seq) return
+    progress.value = {
+      has_profile: !!data.has_profile,
+      has_match: !!data.has_match,
+      has_report: !!data.has_report,
+    }
+  } catch {
+    if (my === seq) progress.value = { has_profile: false, has_match: false, has_report: false }
+  }
+}
+
+const studentDone = computed(() => !!progress.value.has_profile)
+const matchDone = computed(() => studentDone.value && !!progress.value.has_match)
+const reportDone = computed(() => matchDone.value && !!progress.value.has_report)
 
 const prereqOk = (s) => {
   if (s.name === 'match') return studentDone.value
-  if (s.name === 'reports') return studentDone.value && matchDone.value
+  if (s.name === 'reports') return matchDone.value
   return true
 }
 
 const statusOf = (s) => {
-  const isCurrent = route.name === s.name
-  if (s.name === 'student') {
-    return studentDone.value ? 'success' : isCurrent ? 'process' : 'wait'
-  }
-  if (s.name === 'match') {
-    if (isCurrent && !studentDone.value) return 'error'
-    if (matchDone.value) return 'success'
-    return isCurrent ? 'process' : 'wait'
-  }
-  if (s.name === 'reports') {
-    if (isCurrent && !(studentDone.value && matchDone.value)) return 'error'
-    if (flow.report_done) return 'success'
-    return isCurrent ? 'process' : 'wait'
-  }
-  return isCurrent ? 'process' : 'wait'
+  const done = s.name === 'student' ? studentDone.value : s.name === 'match' ? matchDone.value : reportDone.value
+  if (done) return 'success'
+  return route.name === s.name ? 'process' : 'wait'
 }
 
 const go = (s) => {
   if (route.name === s.name) return
   if (!prereqOk(s)) {
-    ElMessage.warning(`请先完成前置项：${s.need}`)
+    ElMessage.warning(`请先完成：${s.need}`)
     return
   }
   router.push(s.path)
 }
+
+// 学生切换 / 页面切换 / 匹配与报告生成后重新取事实状态
+watch(
+  [() => currentStudentId.value, () => route.name, () => flow.match_done, () => flow.report_done, () => flow.student_id],
+  loadProgress
+)
+onMounted(loadProgress)
 </script>
 
 <style scoped>

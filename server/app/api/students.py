@@ -16,7 +16,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Qu
 from pydantic import BaseModel, Field
 
 from server.app.core.auth import get_optional_user
-from server.app.core.ownership import assert_owner
+from server.app.core.ownership import assert_owner, assert_student_access
 from server.app.models.student import StudentFormInput
 from server.app.services.resume_parser import ResumeParseError, parse_resume
 from server.app.services.students import extract_from_form, extract_from_resume_text
@@ -25,7 +25,12 @@ from server.app.services.profile_tasks import run_reprofile_task as _run_reprofi
 from server.app.services.match_store import delete_by_student
 from server.app.services.task_runner import submit_task
 from server.app.core.db import get_conn
-from server.app.core.db import ensure_agent_tables, ensure_learning_tables, ensure_match_results_table
+from server.app.core.db import (
+    ensure_agent_tables,
+    ensure_learning_tables,
+    ensure_match_results_table,
+    ensure_report_table,
+)
 from server.app.services.learning_plan import growth_series, last_profile_updated
 from server.app.services.resume_store import delete_resume_by_student, stage_resume_file
 
@@ -284,6 +289,30 @@ def update_student_remark(
     finally:
         conn.close()
     return {"student_id": student_id, "remark": remark}
+
+
+@router.get("/{student_id}/progress")
+def student_progress(student_id: int, user: dict | None = Depends(get_optional_user)) -> dict:
+    """核心链路进度事实（顶部步骤条数据源）：画像存在即 has_profile；匹配/报告查库判定。"""
+    assert_student_access(student_id, user)
+    conn = get_conn()
+    try:
+        ensure_match_results_table(conn)
+        ensure_report_table(conn)
+        has_match = conn.execute(
+            "SELECT 1 FROM match_results WHERE student_id = ? LIMIT 1", (student_id,)
+        ).fetchone() is not None
+        has_report = conn.execute(
+            "SELECT 1 FROM reports WHERE student_id = ? LIMIT 1", (student_id,)
+        ).fetchone() is not None
+    finally:
+        conn.close()
+    return {
+        "student_id": int(student_id),
+        "has_profile": True,
+        "has_match": has_match,
+        "has_report": has_report,
+    }
 
 
 @router.get("/{student_id}")
