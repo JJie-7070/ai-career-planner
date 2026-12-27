@@ -454,8 +454,8 @@ onMounted(() => {
 .status-dot.connecting { background: #e6a23c; }
 .status-dot.offline { background: #f56c6c; }
 .job-name { font-weight: 600; }
-.progress-text { font-size: 13px; color: var(--warm-text-muted); }
-.timer { font-size: 13px; color: var(--warm-text-secondary); font-variant-numeric: tabular-nums; }
+.progress-text { font-size: 14px; color: var(--warm-text-muted); }
+.timer { font-size: 14px; color: var(--warm-text-secondary); font-variant-numeric: tabular-nums; }
 .call-alert :deep(.el-alert__content) { line-height: 1.7; }
 .alert-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 
@@ -469,15 +469,15 @@ onMounted(() => {
   border-top: 1px solid #eef0f2;
   border-bottom: 1px solid #eef0f2;
 }
-.flow-empty { color: var(--warm-text-muted); font-size: 13px; padding: 24px 0; text-align: center; }
-.system-note { align-self: center; text-align: center; font-size: 12px; color: var(--warm-text-muted); padding: 0 12px; line-height: 1.6; }
+.flow-empty { color: var(--warm-text-muted); font-size: 14px; padding: 24px 0; text-align: center; }
+.system-note { align-self: center; text-align: center; font-size: 13px; color: var(--warm-text-muted); padding: 0 12px; line-height: 1.6; }
 .row { display: flex; gap: 8px; align-items: flex-start; }
 .row.assistant { justify-content: flex-start; }
 .row.user { justify-content: flex-end; }
 .avatar {
   width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0;
   display: flex; align-items: center; justify-content: center;
-  font-size: 12px; color: #fff; background: #6b7c93;
+  font-size: 13px; color: #fff; background: #6b7c93;
 }
 .avatar.soft { background: #9aa8bb; }
 .avatar.user-avatar { background: #4d7cfe; }
@@ -488,19 +488,19 @@ onMounted(() => {
   padding: 10px 12px;
   color: var(--warm-text);
   line-height: 1.75;
-  font-size: 14px;
+  font-size: 15px;
 }
 .bubble-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
-.focus-text { font-size: 12px; color: var(--warm-text-muted); }
+.focus-text { font-size: 13px; color: var(--warm-text-muted); }
 .bubble-reaction { color: var(--warm-text-secondary); margin-bottom: 4px; }
 .bubble-text { white-space: pre-wrap; }
 .user-bubble { background: #ecf3ff; }
 .user-text { white-space: pre-wrap; }
 .user-meta { display: flex; justify-content: flex-end; margin-top: 4px; min-height: 4px; }
-.saved-text { font-size: 12px; color: var(--warm-text-muted); }
+.saved-text { font-size: 13px; color: var(--warm-text-muted); }
 .partial .user-text { color: var(--warm-text-secondary); }
-.listening-hint { color: var(--warm-text-muted); font-size: 13px; }
-.thinking-bubble { display: flex; align-items: center; gap: 8px; color: var(--warm-text-secondary); font-size: 13px; }
+.listening-hint { color: var(--warm-text-muted); font-size: 14px; }
+.thinking-bubble { display: flex; align-items: center; gap: 8px; color: var(--warm-text-secondary); font-size: 14px; }
 .typing-dots { display: inline-flex; gap: 3px; }
 .typing-dots i { width: 5px; height: 5px; border-radius: 50%; background: #9aa8bb; animation: dot-blink 1.2s infinite ease-in-out; }
 .typing-dots i:nth-child(2) { animation-delay: 0.2s; }
@@ -512,14 +512,14 @@ onMounted(() => {
   border-left: 2px solid #dbe4f0;
   padding: 8px 12px;
   border-radius: 6px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--warm-text-secondary);
   line-height: 1.75;
 }
-.fb-title { font-size: 12px; color: var(--warm-text-muted); margin-bottom: 4px; }
+.fb-title { font-size: 13px; color: var(--warm-text-muted); margin-bottom: 4px; }
 .fb-comment { color: var(--warm-text); margin-bottom: 4px; }
 .fb-line { display: flex; gap: 6px; align-items: baseline; }
-.fb-tag { flex-shrink: 0; font-size: 12px; padding: 1px 6px; border-radius: 999px; background: #eef2f7; color: var(--warm-text-muted); }
+.fb-tag { flex-shrink: 0; font-size: 13px; padding: 1px 6px; border-radius: 999px; background: #eef2f7; color: var(--warm-text-muted); }
 .fb-tag.hit { background: #e9f4ec; color: #3f9d5c; }
 .fb-tag.miss { background: #fdf3e6; color: #b7791f; }
 .fb-tag.tip { background: #eef2ff; color: #4b5cc4; }
@@ -529,21 +529,21 @@ onMounted(() => {
 }
 .finish-text { font-size: 13.5px; color: var(--warm-text-secondary); }
 
-.call-privacy { font-size: 12px; color: var(--warm-text-muted); margin: 0 0 8px; line-height: 1.6; }
+.call-privacy { font-size: 13px; color: var(--warm-text-muted); margin: 0 0 8px; line-height: 1.6; }
 .call-dock { display: flex; flex-direction: column; gap: 8px; }
 .dock-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 22px; }
-.state-pill { font-size: 12px; padding: 2px 10px; border-radius: 999px; background: #eef2f7; color: var(--warm-text-secondary); }
+.state-pill { font-size: 13px; padding: 2px 10px; border-radius: 999px; background: #eef2f7; color: var(--warm-text-secondary); }
 .state-pill.listening { background: #e9f4ec; color: #3f9d5c; }
 .state-pill.speaking { background: #eef2ff; color: #4b5cc4; }
 .state-pill.thinking { background: #fdf3e6; color: #b7791f; }
 .state-pill.muted { background: #f3f4f6; color: #667085; }
 .level-meter { width: 84px; height: 4px; background: #eef0f2; border-radius: 999px; overflow: hidden; }
 .level-meter span { display: block; height: 100%; background: #67c23a; transition: width 0.12s linear; }
-.dock-hint { font-size: 12px; color: var(--warm-text-muted); line-height: 1.6; }
-.silence-hint { font-size: 12px; color: #b7791f; line-height: 1.6; }
+.dock-hint { font-size: 13px; color: var(--warm-text-muted); line-height: 1.6; }
+.silence-hint { font-size: 13px; color: #b7791f; line-height: 1.6; }
 .dock-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .half-toggle { margin-left: 4px; }
-.half-toggle :deep(.el-checkbox__label) { font-size: 12px; color: var(--warm-text-muted); }
+.half-toggle :deep(.el-checkbox__label) { font-size: 13px; color: var(--warm-text-muted); }
 .dock-input-toggle { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dock-input { display: flex; align-items: flex-end; gap: 8px; }
 .dock-input :deep(.el-textarea) { flex: 1; }

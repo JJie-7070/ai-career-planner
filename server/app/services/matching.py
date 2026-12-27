@@ -25,12 +25,16 @@ EDU_REQ_RE = re.compile(
     r"|(?:本科|硕士|博士|大专|专科|研究生)(?:及以上|以上)?(?:学历|学位)"
     r"|(?:学历不限|不限学历)"
 )
-EXP_RE = re.compile(r"(\d+)\s*年(?:以上)?(?:相关)?(?:工作)?经验|经验[：:]{0,2}(\d+)\s*年")
+EXP_RE = re.compile(
+    r"(?:至少|不少于|需|要求)?\s*(\d+)\s*年(?:以上)?[^，。；;！!？?\n]{0,20}?经验"
+    r"|经验[：:]{0,2}\s*(\d+)\s*年"
+)
 SENT_SPLIT_RE = re.compile(r"[。；;！!？?\n]")
 CLAUSE_SPLIT_RE = re.compile(r"[。；;！!？?\n，,]")
 ANY_OF_RE = re.compile(
-    r"(一种或数种|一种或多种|一种或几种|任意一种|任一|至少一种|其中之一|其中一种|一种即可|任选其一|"
-    r"以下[^。；;\n]{0,24}中的[^。；;\n]{0,8}(?:一种|一项|一个))"
+    r"(一种或数种|一种或多种|一种或几种|任意一种|任一|至少(?:一种|一门|一项|一个|1种|1门|1项|1个)|"
+    r"其中之一|其中一种|一种即可|任选其一|"
+    r"以下[^。；;\n]{0,24}中的[^。；;\n]{0,8}(?:一种|一项|一个|一门))"
 )
 BONUS_RE = re.compile(r"(优先|加分|更佳|锦上添花)")
 COMPOUND_TEST_LABELS = ("功能", "数据", "接口", "性能", "自动化", "驻场", "单元")
@@ -193,8 +197,12 @@ def score_basic_requirements(jd_text: str, profile: dict) -> dict:
         "岗位依据": edu_job_evidence, "学生依据": student_edu, "说明": edu_note,
     })
 
-    exp_match = EXP_RE.search(jd_text or "")
-    required_years = int(exp_match.group(1) or exp_match.group(2)) if exp_match else 0
+    exp_years = [
+        int(m.group(1) or m.group(2))
+        for m in EXP_RE.finditer(jd_text or "")
+        if (m.group(1) or m.group(2))
+    ]
+    required_years = max(exp_years) if exp_years else 0
     internships = profile.get("实习经历", []) or []
     if required_years <= 0:
         exp_score, exp_note = 1.0, "JD 未设经验年限门槛"

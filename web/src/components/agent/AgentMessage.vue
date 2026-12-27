@@ -204,6 +204,12 @@
       <span class="k">已掌握</span>
       <span class="v">{{ (m.payload.synced_skills || []).join('、') || '（画像里已有该技能）' }}</span>
     </div>
+    <div v-if="m.payload.match_updated && m.payload.match" class="tc-row">
+      <span class="k">当前岗位匹配</span>
+      <span class="v">
+        {{ m.payload.match.previous_total != null ? `${m.payload.match.previous_total} → ` : '' }}{{ m.payload.match['总分'] }} 分（{{ m.payload.match['匹配等级'] }}）
+      </span>
+    </div>
     <div class="tc-link"><a @click="router.push('/plan')">打开成长计划</a></div>
   </div>
 
@@ -239,7 +245,7 @@ const router = useRouter()
 .ap-msg {
   border-radius: 14px;
   padding: 9px 13px;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.75;
   margin: 12px 0;
   white-space: pre-wrap;
@@ -269,11 +275,11 @@ const router = useRouter()
   background: #fdf2f2;
   color: #c2554f;
   border: 1px solid #f3c6c3;
-  font-size: 13px;
+  font-size: 14px;
   max-width: 100%;
 }
 .ap-msg.dim {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--warm-text-muted);
   margin: 8px 0;
   padding: 0;
@@ -285,30 +291,30 @@ const router = useRouter()
   border-radius: 14px;
   padding: 14px 16px;
   margin: 12px 0;
-  font-size: 13px;
+  font-size: 14px;
   box-shadow: 0 2px 10px rgba(16, 24, 40, 0.04);
   max-width: 100%;
 }
 .confirm { border-style: dashed; border-color: var(--warm-accent, #1f2329); background: #fcfcfd; }
 .tc-head { font-weight: 600; color: var(--warm-text); display: flex; align-items: center; gap: 8px; }
-.tc-state { margin-left: auto; font-size: 12px; border-radius: 999px; padding: 1px 8px; background: #f2f3f5; color: var(--warm-text-muted); }
+.tc-state { margin-left: auto; font-size: 13px; border-radius: 999px; padding: 1px 8px; background: #f2f3f5; color: var(--warm-text-muted); }
 .tc-state.ok { background: #e9f4ec; color: #3f9d5c; }
 .tc-state.run { background: #eef1f4; color: var(--warm-text); }
-.tc-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 13px; }
+.tc-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 14px; }
 .tc-row .k { color: var(--warm-text-muted); }
 .tc-row .v { color: var(--warm-text); font-weight: 600; }
 .tc-total { margin-left: auto; font-weight: 700; color: var(--warm-text); }
 .dir-score { margin-left: auto; }
 .tc-dim { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
-.tc-dim span { font-size: 12px; background: #f2f3f5; border-radius: 999px; padding: 1px 8px; color: var(--warm-text-secondary); }
+.tc-dim span { font-size: 13px; background: #f2f3f5; border-radius: 999px; padding: 1px 8px; color: var(--warm-text-secondary); }
 .tc-dim .miss { background: #fdf2f2; color: #c2554f; }
-.tc-link { margin-top: 6px; font-size: 12px; color: var(--warm-text-muted); }
+.tc-link { margin-top: 6px; font-size: 13px; color: var(--warm-text-muted); }
 .tc-link a { color: var(--warm-text-secondary); cursor: pointer; text-decoration: underline; }
-.tc-args { font-size: 13px; color: var(--warm-text-secondary); margin-top: 6px; }
-.tc-note { font-size: 13px; color: var(--warm-text-secondary); margin-top: 6px; line-height: 1.7; }
+.tc-args { font-size: 14px; color: var(--warm-text-secondary); margin-top: 6px; }
+.tc-note { font-size: 14px; color: var(--warm-text-secondary); margin-top: 6px; line-height: 1.7; }
 .tc-btns { margin-top: 10px; display: flex; gap: 8px; }
 
-.ap-msg.md { max-width: 100%; font-size: 14px; line-height: 1.85; }
+.ap-msg.md { max-width: 100%; font-size: 15px; line-height: 1.85; }
 .ap-msg.md :deep(p) { margin: 8px 0; }
 .ap-msg.md :deep(p:first-child) { margin-top: 0; }
 .ap-msg.md :deep(p:last-child) { margin-bottom: 0; }
@@ -327,11 +333,11 @@ const router = useRouter()
 .ap-msg.md :deep(ul) { margin: 6px 0; padding-left: 22px; }
 .ap-msg.md :deep(ol) { margin: 6px 0; padding-left: 22px; }
 .ap-msg.md :deep(li) { margin: 3px 0; }
-.ap-msg.md :deep(table) { border-collapse: collapse; margin: 10px 0; font-size: 13px; max-width: 100%; display: block; overflow-x: auto; }
+.ap-msg.md :deep(table) { border-collapse: collapse; margin: 10px 0; font-size: 14px; max-width: 100%; display: block; overflow-x: auto; }
 .ap-msg.md :deep(th), .ap-msg.md :deep(td) { border: 1px solid #e5e7eb; padding: 4px 9px; text-align: left; }
 .ap-msg.md :deep(th) { background: #f7f8fa; }
 .ap-msg.md :deep(a) { color: var(--warm-text-secondary); text-decoration: underline; cursor: pointer; }
-.ap-msg.md :deep(code) { background: #f2f3f5; border-radius: 4px; padding: 0 4px; font-size: 12px; }
+.ap-msg.md :deep(code) { background: #f2f3f5; border-radius: 4px; padding: 0 4px; font-size: 13px; }
 .ap-msg.md :deep(pre) { background: #f2f3f5; border-radius: 8px; padding: 10px 12px; margin: 8px 0; overflow-x: auto; }
 .ap-msg.md :deep(pre code) { background: transparent; padding: 0; }
 .ap-msg.streaming::after { content: '▍'; color: var(--warm-text-muted); animation: ap-caret 0.9s step-end infinite; }
@@ -346,7 +352,7 @@ const router = useRouter()
   max-width: 640px;
 }
 .ap-predict-title {
-  font-size: 12px;
+  font-size: 13px;
   color: #667085;
   line-height: 1.5;
 }
@@ -375,7 +381,7 @@ const router = useRouter()
   background: transparent;
   padding: 2px 0;
   text-align: left;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
   color: var(--warm-text-secondary);
   cursor: pointer;
@@ -390,7 +396,7 @@ const router = useRouter()
   border-radius: 50%;
   background: #f0f2f5;
   color: #667085;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 18px;
   text-align: center;
   flex-shrink: 0;
@@ -439,9 +445,9 @@ const router = useRouter()
   gap: 8px;
   flex-wrap: wrap;
 }
-.ap-routes-label { font-size: 12px; color: #667085; }
+.ap-routes-label { font-size: 13px; color: #667085; }
 .ap-route-btn {
-  font-size: 12px;
+  font-size: 13px;
   line-height: 20px;
   border: 1px solid #cfd4dc;
   border-radius: 999px;

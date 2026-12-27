@@ -1,11 +1,34 @@
 <template>
   <div class="app-root">
+    <header class="topbar">
+      <div class="logo">
+        <el-icon :size="22" color="#1f2329"><Compass /></el-icon>
+        <span>职业规划智能体</span>
+      </div>
+      <div class="auth-box">
+        <el-dropdown
+          v-if="authState.user"
+          trigger="click"
+          placement="bottom-end"
+          @command="onAuthCommand"
+        >
+          <button type="button" class="account-trigger" :title="`当前账号：${authState.user.username}`">
+            <span class="auth-avatar" aria-hidden="true">{{ authState.user.username.slice(0, 1) }}</span>
+            <span class="auth-user">{{ authState.user.username }}</span>
+            <el-icon class="account-caret"><ArrowDown /></el-icon>
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="switch" :icon="'Switch'">切换账号</el-dropdown-item>
+              <el-dropdown-item command="logout" :icon="'SwitchButton'" divided>退出登录</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+        <el-button v-else size="small" plain type="primary" @click="openAuth('login')">登录 / 注册</el-button>
+      </div>
+    </header>
     <el-container class="layout">
       <el-aside width="220px" class="aside">
-        <div class="logo">
-          <el-icon :size="22" color="#1f2329"><Compass /></el-icon>
-          <span>职业规划智能体</span>
-        </div>
         <el-menu router :default-active="$route.path" class="menu">
           <el-menu-item index="/workbench" title="工作台">
             <el-icon><Odometer /></el-icon><span>工作台</span>
@@ -16,10 +39,7 @@
           <el-menu-item index="/explore" title="探方向">
             <el-icon><TrendCharts /></el-icon><span>探方向</span>
           </el-menu-item>
-          <el-menu-item index="/match" title="人岗匹配">
-            <el-icon><Connection /></el-icon><span>人岗匹配</span>
-          </el-menu-item>
-          <el-menu-item index="/reports" title="生涯报告">
+          <el-menu-item index="/match" title="生涯报告">
             <el-icon><Document /></el-icon><span>生涯报告</span>
           </el-menu-item>
           <el-menu-item index="/prep" title="求职准备">
@@ -80,20 +100,9 @@
             @change="setGuideEnabled"
           />
         </div>
-
-        <div class="auth-box">
-          <template v-if="authState.user">
-            <span class="auth-user" :title="authState.user.username">{{ authState.user.username }}</span>
-            <el-button link size="small" @click="logout">退出</el-button>
-          </template>
-          <el-button v-else link size="small" @click="openAuth('login')">登录 / 注册</el-button>
-        </div>
       </el-aside>
 
       <el-container class="main-wrap" direction="vertical">
-        <!-- 三步核心流程引导（仅核心页面显示） -->
-        <FlowSteps v-if="showFlowSteps" />
-
         <el-main class="main" :class="{ 'main-flush': route.path === '/workbench' }">
           <router-view v-slot="{ Component }">
             <transition name="page-fade" mode="out-in">
@@ -107,7 +116,7 @@
     <GuideAssistant />
 
     <!-- 最小用户体系：登录/注册（登录后创建的档案仅自己可见） -->
-    <el-dialog v-model="authDialog" :title="authMode === 'login' ? '登录' : '注册'" width="380px" append-to-body>
+    <el-dialog v-model="authDialog" :title="authDialogTitle" width="380px" append-to-body>
       <el-form label-position="top" @submit.prevent>
         <el-form-item label="用户名">
           <el-input v-model="authForm.username" maxlength="32" placeholder="3-32 位字母、数字、下划线或中文" />
@@ -148,7 +157,6 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import FlowSteps from './components/FlowSteps.vue'
 import GuideAssistant from './components/guide/GuideAssistant.vue'
 import { agentDeleteSession, agentSessions, authLogin, authMe, authRegister, listStudents } from './api'
 import { authState, clearAuth, setAuth } from './composables/useAuth'
@@ -165,9 +173,6 @@ import {
 const route = useRoute()
 const router = useRouter()
 const { enabled: guideEnabled, setGuideEnabled } = useGuideAssistant()
-const showFlowSteps = computed(() =>
-  ['student', 'explore', 'match', 'reports', 'prep', 'plan'].includes(route.name)
-)
 
 const sessions = ref([])
 const histQuery = ref('')
@@ -272,14 +277,25 @@ const onNewSession = () => {
 // ---- 最小用户体系：登录/注册 ----
 const authDialog = ref(false)
 const authMode = ref('login')
+const authSwitching = ref(false)
 const authLoading = ref(false)
 const authForm = reactive({ username: '', password: '' })
+const authDialogTitle = computed(() => {
+  if (authSwitching.value && authMode.value === 'login') return '切换账号'
+  return authMode.value === 'login' ? '登录' : '注册'
+})
 
-const openAuth = (mode) => {
+const openAuth = (mode, switching = false) => {
   authMode.value = mode || 'login'
+  authSwitching.value = !!switching
   authForm.username = ''
   authForm.password = ''
   authDialog.value = true
+}
+
+const onAuthCommand = (command) => {
+  if (command === 'switch') openAuth('login', true)
+  else if (command === 'logout') logout()
 }
 
 const submitAuth = async () => {
@@ -296,7 +312,9 @@ const submitAuth = async () => {
     const res = authMode.value === 'login' ? await authLogin(payload) : await authRegister(payload)
     setAuth(res)
     authDialog.value = false
-    ElMessage.success(authMode.value === 'login' ? '已登录' : '注册成功，已登录')
+    ElMessage.success(
+      authSwitching.value ? '已切换账号' : (authMode.value === 'login' ? '已登录' : '注册成功，已登录')
+    )
     window.location.reload()
   } catch {
     // 请求拦截器已提示错误，保留弹窗便于修改
@@ -335,31 +353,47 @@ const onDeleteSession = async (s) => {
 html, body, #app { height: 100%; }
 body { background: #fff; }
 
-.app-root { height: 100%; position: relative; background: #fff; }
+.app-root { height: 100%; position: relative; background: #fff; display: flex; flex-direction: column; }
+
+/* ---- 顶部栏：品牌在左、登录栏在右上角 ---- */
+.topbar {
+  flex: 0 0 auto;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 20px;
+  background: #ffffff;
+  border-bottom: 1px solid #eef0f3;
+  position: relative;
+  z-index: 3;
+}
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #1f2329;
+  font-size: 17px;
+  font-weight: 700;
+  white-space: nowrap;
+}
 
 /* ---- 布局 ---- */
-.layout { height: 100%; position: relative; z-index: 2; }
+.layout { flex: 1; min-height: 0; position: relative; z-index: 2; }
 .aside {
   display: flex;
   flex-direction: column;
   background: #ffffff;
-}
-.logo {
-  height: 64px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: #1f2329;
-  font-size: 16px;
-  font-weight: 700;
+  padding-top: 8px;
 }
 .menu { border-right: none; flex: none; background: transparent; }
 .menu .el-menu-item {
   color: #4e5969;
   margin: 4px 10px;
   border-radius: 10px;
-  height: 46px;
+  height: 48px;
+  font-size: 15px;
 }
 .menu .el-menu-item:hover {
   background: #f5f6f8;
@@ -380,9 +414,9 @@ body { background: #fff; }
   padding: 10px 10px 6px;
 }
 .hist-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 6px; }
-.hist-title { font-size: 12px; color: #667085; font-weight: 600; }
+.hist-title { font-size: 13px; color: #667085; font-weight: 600; }
 .hist-search { margin-bottom: 6px; }
-.hist-group { font-size: 12px; color: #667085; padding: 6px 8px 2px; }
+.hist-group { font-size: 13px; color: #667085; padding: 6px 8px 2px; }
 .hist-list { flex: 1; min-height: 0; overflow-y: auto; }
 .hist-item {
   position: relative;
@@ -396,15 +430,15 @@ body { background: #fff; }
 .hist-item.active .hist-name { font-weight: 600; color: #1f2329; }
 .hist-name {
   display: block;
-  font-size: 13px;
+  font-size: 14px;
   color: #4e5969;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   padding-right: 18px;
 }
-.hist-meta { display: flex; align-items: center; gap: 4px; font-size: 12px; color: #667085; margin-top: 2px; }
-.hist-status { font-size: 12px; border-radius: 999px; padding: 0 6px; line-height: 16px; }
+.hist-meta { display: flex; align-items: center; gap: 4px; font-size: 13px; color: #667085; margin-top: 2px; }
+.hist-status { font-size: 13px; border-radius: 999px; padding: 0 6px; line-height: 16px; }
 .hist-status.awaiting_confirm { background: #fdf2f2; color: #c2554f; }
 .hist-status.running { background: #eef4fd; color: #4a7fd0; }
 .hist-status.error { background: #f2f3f5; color: #667085; }
@@ -419,7 +453,7 @@ body { background: #fff; }
 }
 .hist-item:hover .hist-del { opacity: 1; }
 .hist-del:hover { color: #f56c6c !important; }
-.hist-empty { font-size: 12px; color: #667085; padding: 8px; }
+.hist-empty { font-size: 13px; color: #667085; padding: 8px; }
 
 .side-guide {
   flex-shrink: 0;
@@ -427,34 +461,69 @@ body { background: #fff; }
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 14px 0;
-  font-size: 12px;
+  padding: 10px 14px 14px;
+  font-size: 14px;
   color: #4e5969;
 }
 .side-guide-label { white-space: nowrap; }
 .auth-box {
-  flex-shrink: 0;
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 8px;
-  padding: 8px 12px 12px;
-  font-size: 12px;
+  margin-left: auto;
+  font-size: 15px;
   color: #4e5969;
+  min-width: 0;
+}
+.auth-avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #1f2329;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 600;
+  flex-shrink: 0;
 }
 .auth-user {
-  max-width: 110px;
+  max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 500;
+  color: #1f2329;
 }
-.auth-hint { font-size: 12px; color: #667085; line-height: 1.7; margin-top: 4px; }
+.account-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 4px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.account-trigger:hover {
+  background: #f5f6f8;
+  border-color: #e5e7eb;
+}
+.account-caret {
+  font-size: 13px;
+  color: #667085;
+}
+.auth-hint { font-size: 13px; color: #667085; line-height: 1.7; margin-top: 4px; }
 .auth-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .auth-foot-right { display: inline-flex; gap: 8px; }
 
 .main-wrap { flex-direction: column; background: transparent; min-width: 0; min-height: 0; }
 
-.main { flex: 1; min-height: 0; padding: 16px; overflow-y: auto; background: #f7f8fa; }
+.main { flex: 1; min-height: 0; padding: 20px 24px; overflow-y: auto; background: #f7f8fa; }
 /* 工作台贴边：对话占满内容区（D2 单容器唯一例外） */
 .main-flush { padding: 0; overflow: hidden; }
 .page-card { margin-bottom: 16px; }
@@ -483,14 +552,15 @@ body { background: #fff; }
 /* ---- 窄屏适配（M8：≥平板 768px 优先，更窄降级可用） ---- */
 @media (max-width: 992px) {
   .aside { width: 64px !important; }
-  .logo span { display: none; }
-  .logo { padding: 0 8px; }
   .menu .el-menu-item { margin: 4px 6px; padding: 0 12px !important; min-width: 0; }
   .menu .el-menu-item span { display: none; }
-  /* 历史会话与账号区依赖文字布局，窄屏折叠时隐藏 */
+  /* 历史会话依赖文字布局，窄屏折叠时隐藏；登录栏保留在顶部 */
   .hist { display: none; }
-  .auth-box { display: none; }
-  .side-guide { justify-content: center; padding: 8px 0 0; }
+  .side-guide { justify-content: center; padding: 8px 0 12px; }
   .side-guide-label { display: none; }
+}
+@media (max-width: 640px) {
+  .topbar { padding: 0 12px; height: 52px; gap: 10px; }
+  .logo span { display: none; }
 }
 </style>

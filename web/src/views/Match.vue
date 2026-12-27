@@ -1,8 +1,8 @@
 <template>
   <div class="page-sheet">
-    <!-- 匹配条件 -->
+    <!-- 匹配条件（统一生涯报告：第一步选岗与匹配） -->
     <el-card class="page-card" shadow="never">
-      <template #header><span class="card-title">人岗匹配</span></template>
+      <template #header><span class="card-title">生涯报告</span></template>
       <el-form inline>
         <el-form-item label="画像">
           <el-select
@@ -148,7 +148,8 @@
       </template>
     </el-card>
 
-    <!-- 匹配结果 -->
+    <!-- 匹配结果：统一报告第一章（报告详情打开时由报告内完整章节展示，避免重复） -->
+    <div v-if="result && !reportDetailOpen">
     <template v-if="result">
       <el-card class="page-card" shadow="never">
         <template #header>
@@ -337,16 +338,30 @@
         </el-table>
       </el-card>
     </template>
+    </div>
 
+    <div id="report-section">
+      <Reports
+        ref="reportsRef"
+        embedded
+        :initial-student-id="studentId"
+        :initial-job-code="jobCodes[0] || ''"
+        :initial-job-name="currentJobName"
+        :match-result-id="matchResultId"
+        @detail-change="reportDetailOpen = $event"
+        @context-change="onReportContext"
+      />
+    </div>
   </div>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { exportMatchHistory, getWeights, listPortraits, listStudents, runMatch, compareMatch, pollTask, getPortrait, getStudent, getMatchHistory, getMatchHistoryById, getJobPaths } from '../api'
 import RadarChart from '../components/RadarChart.vue'
+import Reports from './Reports.vue'
 import { flow, setFlow, clearFlow } from '../composables/useFlow'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
 import { clearGuideNotice, setGuideNotice, useGuideAssistant } from '../composables/useGuideAssistant'
@@ -354,6 +369,14 @@ import { profileLabel } from '../utils/profileLabel'
 
 const route = useRoute()
 const router = useRouter()
+const reportDetailOpen = ref(false)
+const reportsRef = ref(null)
+const matchResultId = ref(0)
+const currentJobName = computed(() => {
+  if (result.value?.职位名称) return result.value.职位名称
+  const found = jobOptions.value.find((it) => it.job_code === jobCodes.value[0])
+  return found?.职位名称 || flow.job_name || ''
+})
 const students = ref([])
 const studentId = ref(Number(currentStudentId.value) || null)
 const jobCodes = ref([])
@@ -524,6 +547,36 @@ const searchJobs = async (query) => {
   }
 }
 
+// 报告深链打开后回传报告归属，保持顶部画像/目标岗位与下方报告一致
+const onReportContext = (ctx) => {
+  if (!ctx) return
+  const sid = Number(ctx.student_id || 0)
+  if (sid) {
+    studentId.value = sid
+    setCurrentStudent(sid)
+  }
+  if (ctx.job_code) {
+    jobCodes.value = [ctx.job_code]
+    if (!jobOptions.value.some((it) => it.job_code === ctx.job_code)) {
+      jobOptions.value = [
+        {
+          job_code: ctx.job_code,
+          职位名称: ctx.job_name || '',
+          公司全称: ctx.company || '',
+        },
+        ...jobOptions.value,
+      ]
+    }
+  }
+  setFlow({
+    student_id: sid || studentId.value,
+    job_code: ctx.job_code || '',
+    job_name: ctx.job_name || '',
+    match_done: true,
+    report_done: true,
+  })
+}
+
 const doMatch = async () => {
   if (!studentId.value || !jobCodes.value.length) {
     ElMessage.warning('请先生成画像并选择目标岗位（可多选对比）')
@@ -536,7 +589,11 @@ const doMatch = async () => {
     matching.value = true
     try {
       result.value = await runMatch({ student_id: studentId.value, job_code: jobCodes.value[0], weights })
-      // 写入流程状态，供报告页预填与前置校验
+      matchResultId.value = Number(result.value.match_result_id || 0)
+      // 新匹配结果展示在顶部；下方报告切回生成入口，避免旧报告详情与最新匹配结果重复
+      reportDetailOpen.value = false
+      reportsRef.value?.showGenerateEntry()
+      // 写入流程状态，供报告预填与前置校验
       setFlow({
         student_id: studentId.value,
         job_code: jobCodes.value[0],
@@ -618,6 +675,13 @@ const applyPreset = (name) => {
 }
 
 const goReportFor = (row) => {
+  const item = compareItems.value.find((x) => x.job_code === row.job_code)
+  if (item?.result) {
+    result.value = item.result
+    matchResultId.value = Number(item.match_result_id || 0)
+    jobCodes.value = [row.job_code]
+  }
+  reportDetailOpen.value = false
   setFlow({
     student_id: studentId.value,
     job_code: row.job_code,
@@ -626,13 +690,14 @@ const goReportFor = (row) => {
     report_done: false,
   })
   setCurrentStudent(studentId.value)
-  router.push({ path: '/reports', query: { student_id: studentId.value, job_code: row.job_code } })
+  nextTick(() => {
+    document.getElementById('report-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
 }
 
 const goReport = () => {
-  router.push({
-    path: '/reports',
-    query: { student_id: studentId.value, job_code: jobCodes.value[0] },
+  nextTick(() => {
+    document.getElementById('report-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   })
 }
 
@@ -653,6 +718,8 @@ const onStudentChange = async () => {
   comparing.value = false
   compareItems.value = []
   result.value = null
+  matchResultId.value = 0
+  reportDetailOpen.value = false
   jobCodes.value = []
   setCurrentStudent(sid)
   setFlow({
@@ -672,6 +739,7 @@ const onStudentChange = async () => {
     if (!full?.result) return
     if (seq !== compareSeq) return
     result.value = full.result
+    matchResultId.value = Number(full.id || 0)
     jobCodes.value = [full.job_code]
     setFlow({
       student_id: sid,
@@ -693,6 +761,7 @@ const onStudentChange = async () => {
 }
 
 onMounted(async () => {
+  const reportDeepLink = Number(route.query.report_id || 0)
   try {
     const data = await listStudents()
     students.value = data.items || []
@@ -712,7 +781,9 @@ onMounted(async () => {
   const onlyStudentId = students.value.length === 1 ? students.value[0]?.student_id : 0
   const savedSid = Number(flow.student_id || currentStudentId.value || onlyStudentId || 0)
   if (!savedSid && !matchPrefill) {
-    notifyPrereq('尚未生成学生画像，请先上传简历或填写信息', '/student', '前往学生画像')
+    if (!route.query.report_id) {
+      notifyPrereq('尚未生成学生画像，请先上传简历或填写信息', '/student', '前往学生画像')
+    }
   } else {
     try {
       const sidToCheck = matchPrefill ? matchPrefill.student_id : savedSid
@@ -735,11 +806,13 @@ onMounted(async () => {
       }
     } catch {
       clearFlow()
-      notifyPrereq('原学生画像已失效，请重新生成画像后再匹配', '/student', '前往学生画像')
+      if (!route.query.report_id) {
+        notifyPrereq('原学生画像已失效，请重新生成画像后再匹配', '/student', '前往学生画像')
+      }
     }
   }
   let latestJobCode = ''
-  if (!matchRecord && studentId.value) {
+  if (!matchRecord && studentId.value && !reportDeepLink) {
     // 已有匹配记录时回填流程状态，并默认恢复最近一次匹配的岗位与结果
     try {
       const hist = await getMatchHistory(studentId.value, { limit: 1 })
@@ -763,6 +836,7 @@ onMounted(async () => {
   }
   if (matchRecord?.result) {
     result.value = matchRecord.result
+    matchResultId.value = Number(matchRecord.id || 0)
     setFlow({
       student_id: matchRecord.student_id,
       job_code: matchRecord.job_code,
@@ -772,7 +846,9 @@ onMounted(async () => {
     })
     setCurrentStudent(matchRecord.student_id)
   }
-  const qJob = (matchPrefill ? matchPrefill.job_code : '') || route.query.job_code || latestJobCode || flow.job_code
+  const qJob = reportDeepLink
+    ? ''
+    : (matchPrefill ? matchPrefill.job_code : '') || route.query.job_code || latestJobCode || flow.job_code
 
   searchJobs('')
   if (qJob) {
@@ -809,41 +885,41 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .card-title { font-weight: 600; }
-.profile-static { color: var(--warm-text); font-size: 14px; }
-.header-note { margin-left: 12px; font-size: 13px; color: var(--warm-text-muted); }
+.profile-static { color: var(--warm-text); font-size: 15px; }
+.header-note { margin-left: 12px; font-size: 14px; color: var(--warm-text-muted); }
 .job-select { width: 320px; min-width: 240px; max-width: 100%; }
 @media (max-width: 768px) {
   .job-select { width: 100%; }
 }
 .opt { display: flex; justify-content: space-between; gap: 12px; }
-.opt-sub { font-size: 13px; color: var(--warm-text-muted); }
+.opt-sub { font-size: 14px; color: var(--warm-text-muted); }
 .slider-row { display: flex; align-items: center; gap: 16px; padding: 4px 24px; }
 .slider-label { width: 72px; color: var(--warm-text-secondary); }
-.slider-value { width: 110px; font-size: 13px; color: var(--warm-text-muted); text-align: right; }
-.weight-tip { padding: 4px 24px; font-size: 13px; color: var(--warm-text-muted); }
-.compare-tip { padding: 0 24px 8px; font-size: 13px; color: var(--warm-text-muted); }
+.slider-value { width: 110px; font-size: 14px; color: var(--warm-text-muted); text-align: right; }
+.weight-tip { padding: 4px 24px; font-size: 14px; color: var(--warm-text-muted); }
+.compare-tip { padding: 0 24px 8px; font-size: 14px; color: var(--warm-text-muted); }
 .preset-row { display: flex; align-items: center; gap: 10px; padding: 4px 24px 10px; }
 .compare-total { font-size: 16px; font-weight: 700; }
-.dim-inline { color: var(--warm-text-secondary); font-size: 13px; }
+.dim-inline { color: var(--warm-text-secondary); font-size: 14px; }
 .compare-radar-row { margin-top: 16px; }
-.compare-note { color: var(--warm-text-secondary); line-height: 1.8; font-size: 13px; }
+.compare-note { color: var(--warm-text-secondary); line-height: 1.8; font-size: 14px; }
 .compare-error { color: #f56c6c; }
 /* 简历优化建议抽屉 */
-.stats-line { font-size: 13px; color: var(--warm-text-muted); }
+.stats-line { font-size: 14px; color: var(--warm-text-muted); }
 .advice-error { margin-top: 20px; }
 .advice-retry { margin-top: 12px; }
 .advice-total { margin-left: 8px; }
 .gap-list { margin-bottom: 12px; }
 .gap-item { margin-bottom: 10px; line-height: 1.7; }
 .gap-content { margin-left: 8px; color: var(--warm-text); }
-.gap-basis { margin-left: 44px; font-size: 12px; color: var(--warm-text-muted); }
+.gap-basis { margin-left: 44px; font-size: 13px; color: var(--warm-text-muted); }
 .advice-overview { color: var(--warm-text); line-height: 1.8; margin-bottom: 10px; }
 .suggestion-title { font-weight: 500; }
 .suggestion-body { color: var(--warm-text-secondary); line-height: 1.8; margin-bottom: 6px; }
-.result-head { display: flex; justify-content: space-between; align-items: center; }
+.result-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
 .result-job { font-size: 16px; font-weight: 600; }
-.result-code { margin-left: 10px; font-size: 13px; color: var(--warm-text-muted); }
-.result-score { display: flex; align-items: center; gap: 12px; }
+.result-code { margin-left: 10px; font-size: 14px; color: var(--warm-text-muted); }
+.result-score { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .score-ring { position: relative; width: 104px; height: 104px; }
 .score-ring-center {
   position: absolute;
@@ -854,31 +930,31 @@ onBeforeUnmount(() => {
   justify-content: center;
 }
 .score-ring-num { font-size: 24px; font-weight: 700; color: var(--warm-accent); line-height: 1.1; }
-.score-ring-unit { font-size: 12px; color: var(--warm-text-muted); }
+.score-ring-unit { font-size: 13px; color: var(--warm-text-muted); }
 .hit-rate { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-.hit-label { flex: 0 0 76px; color: var(--warm-text-secondary); font-size: 14px; }
+.hit-label { flex: 0 0 76px; color: var(--warm-text-secondary); font-size: 15px; }
 .hit-bar { flex: 1; max-width: 480px; }
 .dims-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px 32px; }
 .dim-head { display: flex; justify-content: space-between; margin-bottom: 6px; color: var(--warm-text); }
-.dim-weight { font-size: 13px; color: var(--warm-text-muted); }
-.dim-score { margin-top: 4px; font-size: 13px; color: var(--warm-text-muted); }
+.dim-weight { font-size: 14px; color: var(--warm-text-muted); }
+.dim-score { margin-top: 4px; font-size: 14px; color: var(--warm-text-muted); }
 .sec-title { margin: 18px 0 10px; color: var(--warm-text); font-weight: 600; }
 .skill-group { display: flex; gap: 12px; margin-bottom: 10px; }
-.skill-label { flex: 0 0 64px; color: var(--warm-text-secondary); font-size: 14px; line-height: 24px; }
+.skill-label { flex: 0 0 64px; color: var(--warm-text-secondary); font-size: 15px; line-height: 24px; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .chain-title { font-weight: 500; }
 .evidence-summary { color: var(--warm-text); margin-bottom: 8px; font-weight: 500; }
 .evidence-line { color: var(--warm-text-secondary); line-height: 1.9; }
-.evidence-text { color: var(--warm-text-secondary); font-size: 13px; }
+.evidence-text { color: var(--warm-text-secondary); font-size: 14px; }
 .evidence-text .evidence-line { margin-bottom: 4px; }
-.evidence-more { color: var(--warm-text-muted); font-size: 12px; }
+.evidence-more { color: var(--warm-text-muted); font-size: 13px; }
 .no-evidence { color: var(--warm-text-muted); }
-.tip { margin-top: 10px; font-size: 13px; color: var(--warm-text-muted); }
+.tip { margin-top: 10px; font-size: 14px; color: var(--warm-text-muted); }
 .path-list { display: flex; flex-direction: column; }
 .path-row { display: flex; align-items: baseline; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--glass-border); }
 .path-row:last-child { border-bottom: none; }
 .path-type { flex: 0 0 auto; }
 .path-target { font-weight: 600; color: var(--warm-text); min-width: 120px; }
-.path-note { flex: 1; color: var(--warm-text-secondary); font-size: 13px; line-height: 1.7; }
-.path-tip { margin-top: 6px; font-size: 12px; color: var(--warm-text-muted); }
+.path-note { flex: 1; color: var(--warm-text-secondary); font-size: 14px; line-height: 1.7; }
+.path-tip { margin-top: 6px; font-size: 13px; color: var(--warm-text-muted); }
 </style>

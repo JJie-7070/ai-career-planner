@@ -32,11 +32,11 @@ defineProps({
   gap: 8px;
   margin-top: 10px;
   color: var(--warm-text-secondary);
-  font-size: 13px;
+  font-size: 14px;
 }
 .progress-tip {
   color: var(--warm-text-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 .spin {
   animation: rotating 1.2s linear infinite;

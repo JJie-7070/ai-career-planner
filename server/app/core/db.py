@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS reports (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     student_id INTEGER NOT NULL,
     job_code TEXT NOT NULL,
+    match_result_id INTEGER DEFAULT 0,
     title TEXT DEFAULT '',
     content_json TEXT NOT NULL,
     completeness_json TEXT DEFAULT '',
@@ -198,8 +199,14 @@ def ensure_rag_tables(conn: sqlite3.Connection) -> None:
 
 
 def ensure_report_table(conn: sqlite3.Connection) -> None:
-    """确保 reports 表存在（幂等）。"""
+    """确保 reports 表存在（幂等），并为存量库补齐 match_result_id 列。"""
     conn.executescript(REPORT_DDL)
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(reports)")}
+    except Exception:  # noqa: BLE001 测试替身连接不支持 PRAGMA 时跳过补列
+        return
+    if "match_result_id" not in cols:
+        conn.execute("ALTER TABLE reports ADD COLUMN match_result_id INTEGER DEFAULT 0")
 
 
 def ensure_llm_cache_table(conn: sqlite3.Connection) -> None:

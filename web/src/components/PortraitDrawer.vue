@@ -96,5 +96,5 @@ watch(
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .mt { margin-top: 12px; }
 .evidence-row { color: var(--warm-text-secondary); line-height: 1.8; }
-.jd-text { white-space: pre-wrap; color: var(--warm-text-secondary); line-height: 1.8; font-size: 13px; }
+.jd-text { white-space: pre-wrap; color: var(--warm-text-secondary); line-height: 1.8; font-size: 14px; }
 </style>

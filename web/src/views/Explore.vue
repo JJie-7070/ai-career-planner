@@ -483,30 +483,30 @@ onBeforeUnmount(() => {
 <style scoped>
 .card-head { display: flex; align-items: center; gap: 12px; }
 .card-title { font-weight: 600; }
-.header-note { font-size: 13px; color: var(--warm-text-muted); }
+.header-note { font-size: 14px; color: var(--warm-text-muted); }
 .dir-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .dir-student { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--warm-text); }
-.metric { font-size: 13px; color: var(--warm-text-muted); }
-.meta-line { font-size: 12px; color: var(--warm-text-muted); margin-bottom: 6px; }
+.metric { font-size: 14px; color: var(--warm-text-muted); }
+.meta-line { font-size: 13px; color: var(--warm-text-muted); margin-bottom: 6px; }
 .stale-alert { margin-bottom: 10px; }
-.coverage-note { margin: 0 0 8px; color: var(--warm-text-muted); font-size: 12px; line-height: 1.6; }
+.coverage-note { margin: 0 0 8px; color: var(--warm-text-muted); font-size: 13px; line-height: 1.6; }
 .job-name { color: var(--warm-text); font-weight: 500; }
-.job-ind { font-size: 12px; color: var(--warm-text-muted); margin-top: 2px; }
+.job-ind { font-size: 13px; color: var(--warm-text-muted); margin-top: 2px; }
 .score-cell { display: flex; align-items: center; gap: 8px; }
 .score-bar { flex: 1; min-width: 0; }
-.score-num { width: 40px; text-align: right; font-weight: 600; font-size: 13px; }
+.score-num { width: 40px; text-align: right; font-weight: 600; font-size: 14px; }
 .miss-tag { margin: 0 4px 4px 0; }
-.all-hit { font-size: 13px; color: var(--warm-text-muted); }
+.all-hit { font-size: 14px; color: var(--warm-text-muted); }
 .expand-row { text-align: center; margin-top: 6px; }
-.stats-line { font-size: 13px; color: var(--warm-text-muted); margin-bottom: 10px; }
+.stats-line { font-size: 14px; color: var(--warm-text-muted); margin-bottom: 10px; }
 .sec-title { margin: 12px 0 8px; color: var(--warm-text); font-weight: 600; }
 .chart-box { width: 100%; height: 420px; }
-.ind-note { font-weight: normal; font-size: 12px; color: var(--warm-text-muted); margin-left: 8px; }
+.ind-note { font-weight: normal; font-size: 13px; color: var(--warm-text-muted); margin-left: 8px; }
 .ind-toggle { margin-left: 8px; }
-.tip { margin-top: 8px; font-size: 13px; color: var(--warm-text-muted); line-height: 1.7; }
+.tip { margin-top: 8px; font-size: 14px; color: var(--warm-text-muted); line-height: 1.7; }
 .empty-wrap { padding: 16px 0; }
 .dlg-job { font-weight: 600; color: var(--warm-text); margin-bottom: 10px; }
-.dlg-label { font-size: 13px; color: var(--warm-text-secondary); margin: 10px 0 6px; }
+.dlg-label { font-size: 14px; color: var(--warm-text-secondary); margin: 10px 0 6px; }
 .dlg-skills { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .unit { margin-left: 6px; color: var(--warm-text-muted); }
 </style>

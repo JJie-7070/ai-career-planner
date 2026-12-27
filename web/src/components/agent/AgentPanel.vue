@@ -814,7 +814,7 @@ onMounted(async () => {
   min-width: 0;
 }
 .ap-title {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--warm-text);
   max-width: 70%;
@@ -854,7 +854,7 @@ onMounted(async () => {
 .ap-loading {
   text-align: center;
   color: var(--warm-text-muted);
-  font-size: 13px;
+  font-size: 14px;
   padding: 72px 0 0;
 }
 .ap-empty {
@@ -874,7 +874,7 @@ onMounted(async () => {
 .ap-empty-desc { line-height: 1.9; }
 
 /* 消息气泡/任务卡样式随渲染子组件 AgentMessage.vue 拆分，此处仅保留面板级样式 */
-.ap-typing { font-size: 13px; color: var(--warm-text-muted); padding: 4px 0 8px; }
+.ap-typing { font-size: 14px; color: var(--warm-text-muted); padding: 4px 0 8px; }
 
 /* 回到底部悬浮按钮 */
 .ap-jump-bottom {
@@ -932,13 +932,13 @@ onMounted(async () => {
 .ap-attach-badge :deep(.el-icon) { font-size: 17px; }
 .ap-attach-info { flex: 1; min-width: 0; }
 .ap-attach-title {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: #1d4f9c;
   line-height: 1.5;
 }
 .ap-attach-name {
-  font-size: 13px;
+  font-size: 14px;
   color: #1f2329;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -947,7 +947,7 @@ onMounted(async () => {
 }
 .ap-attach-size {
   margin-left: 6px;
-  font-size: 12px;
+  font-size: 13px;
   color: #667085;
   font-weight: 400;
 }
@@ -956,7 +956,7 @@ onMounted(async () => {
   border-radius: 999px;
   background: #fff;
   color: var(--warm-text-secondary);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1;
   cursor: pointer;
   padding: 5px 10px;
@@ -970,7 +970,7 @@ onMounted(async () => {
   border-color: #cfd4dc;
   background: #fff;
   color: var(--warm-text);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
 }
 .ap-attach-trigger:hover:not(.is-disabled) {
@@ -980,7 +980,7 @@ onMounted(async () => {
 }
 .ap-attach-trigger .ap-attach-icon {
   margin-right: 4px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .ap-composer-box {
   max-width: 820px;
@@ -1001,7 +1001,7 @@ onMounted(async () => {
   box-shadow: none;
   padding: 2px 0;
   background: transparent;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.7;
   color: var(--warm-text);
   resize: none;
@@ -1028,7 +1028,7 @@ onMounted(async () => {
   min-width: 0;
 }
 .ap-chip {
-  font-size: 12px;
+  font-size: 13px;
   line-height: 20px;
   padding: 4px 10px;
   border-radius: 999px;
@@ -1040,7 +1040,7 @@ onMounted(async () => {
 }
 .ap-chip:hover { background: #e9ebee; color: var(--warm-text); }
 .ap-composer-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.ap-key-hint { font-size: 12px; color: #667085; white-space: nowrap; }
+.ap-key-hint { font-size: 13px; color: #667085; white-space: nowrap; }
 .ap-send-btn {
   width: 34px;
   height: 34px;
@@ -1054,7 +1054,7 @@ onMounted(async () => {
 .ap-send-btn:hover:not(.is-disabled) { background: #303640; border-color: #303640; }
 .ap-send-btn.is-disabled { background: #d8dce2; border-color: #d8dce2; color: #fff; opacity: 1; }
 .ap-send-btn :deep(.el-icon) { font-size: 16px; }
-.ap-stop-btn { height: 32px; padding: 0 12px; font-size: 12px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
+.ap-stop-btn { height: 32px; padding: 0 12px; font-size: 13px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
 .ap-stop-btn .el-icon { margin-right: 0; }
 
 /* 拖入简历遮罩：覆盖整个对话区，松开即投放 */
@@ -1084,7 +1084,7 @@ onMounted(async () => {
 }
 .ap-drop-icon { font-size: 30px; color: #1f5ed0; }
 .ap-drop-title { font-size: 15px; font-weight: 600; color: #1f2329; }
-.ap-drop-desc { font-size: 12px; color: #667085; }
+.ap-drop-desc { font-size: 13px; color: #667085; }
 .ap-drop-enter-active, .ap-drop-leave-active { transition: opacity 0.14s ease; }
 .ap-drop-enter-from, .ap-drop-leave-to { opacity: 0; }
 

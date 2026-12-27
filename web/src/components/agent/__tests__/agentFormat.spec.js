@@ -11,7 +11,7 @@ describe('agentFormat', () => {
   it('labels 与参数格式化', () => {
     expect(toolLabel('run_match')).toBe('人岗匹配')
     expect(toolLabel('unknown_tool')).toBe('处理请求')
-    expect(routeLabel('/match?match_id=1')).toBe('人岗匹配')
+    expect(routeLabel('/match?match_id=1')).toBe('生涯报告')
     expect(formatArgs({ job_keyword: 'Java', mode: 'general' })).toBe('岗位：Java ｜ 类型：综合面')
   })
 

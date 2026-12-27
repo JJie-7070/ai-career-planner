@@ -396,9 +396,9 @@ onMounted(async () => {
 .wb-head-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .student-pick { width: 240px; flex-shrink: 0; }
 .wb-name { font-size: 15px; font-weight: 700; color: var(--warm-text); }
-.wb-remark { font-size: 12px; color: var(--warm-text-muted); }
-.wb-metric { font-size: 13px; color: var(--warm-text-muted); }
-.wb-metric b { color: var(--warm-text); font-size: 14px; }
+.wb-remark { font-size: 13px; color: var(--warm-text-muted); }
+.wb-metric { font-size: 14px; color: var(--warm-text-muted); }
+.wb-metric b { color: var(--warm-text); font-size: 15px; }
 
 .wb-body { flex: 1; min-height: 0; display: flex; padding: 0 0 12px 16px; }
 .wb-chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -457,7 +457,7 @@ onMounted(async () => {
   border-top: 1px solid #f0f1f3;
 }
 .drawer-section-title:first-of-type { border-top: none; margin-top: 0; padding-top: 0; }
-.header-note { font-size: 12px; color: var(--warm-text-muted); line-height: 1.7; }
+.header-note { font-size: 13px; color: var(--warm-text-muted); line-height: 1.7; }
 .drawer-foot-link { margin-top: 12px; }
 
 .rail { display: flex; flex-direction: column; gap: 8px; }
@@ -476,7 +476,7 @@ onMounted(async () => {
   border-radius: 50%;
   background: #c9cdd4;
   color: #fff;
-  font-size: 13px;
+  font-size: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -485,9 +485,9 @@ onMounted(async () => {
 .rail-step.done .rail-dot { background: #67c23a; }
 .rail-step.current .rail-dot { background: var(--warm-accent, #1f2329); }
 .rail-body { min-width: 0; }
-.rail-name { font-weight: 600; color: var(--warm-text); font-size: 14px; }
+.rail-name { font-weight: 600; color: var(--warm-text); font-size: 15px; }
 .rail-desc {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--warm-text-muted);
   margin: 2px 0 4px;
   overflow: hidden;
@@ -507,20 +507,20 @@ onMounted(async () => {
 .row-item:last-of-type { border-bottom: none; }
 .row-main { flex: 1; color: var(--warm-text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-score { font-weight: 700; color: var(--warm-text); }
-.row-time { font-size: 12px; color: var(--warm-text-muted); }
-.sub-note { font-size: 12px; color: var(--warm-text-muted); margin-top: 6px; line-height: 1.7; }
-.metric-label { font-size: 13px; color: var(--warm-text-muted); margin-right: 6px; }
+.row-time { font-size: 13px; color: var(--warm-text-muted); }
+.sub-note { font-size: 13px; color: var(--warm-text-muted); margin-top: 6px; line-height: 1.7; }
+.metric-label { font-size: 14px; color: var(--warm-text-muted); margin-right: 6px; }
 
 /* 方向分布 */
 .dir-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; cursor: pointer; }
-.dir-name { width: 140px; flex-shrink: 0; color: var(--warm-text); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dir-name { width: 140px; flex-shrink: 0; color: var(--warm-text); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dir-bar { flex: 1; }
 .dir-score { width: 40px; text-align: right; font-weight: 700; color: var(--warm-text); }
 
 .plan-item { cursor: default; }
 .plan-bar { flex: 1; max-width: 130px; }
-.plan-text { font-size: 12px; color: var(--warm-text-muted); flex-shrink: 0; }
-.tip { margin-top: 10px; font-size: 13px; color: var(--warm-text-muted); }
+.plan-text { font-size: 13px; color: var(--warm-text-muted); flex-shrink: 0; }
+.tip { margin-top: 10px; font-size: 14px; color: var(--warm-text-muted); }
 
 /* 窄屏：面板默认宽度由拖拽记忆控制 */
 @media (max-width: 992px) {

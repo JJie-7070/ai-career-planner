@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[3]
 LEXICON_FILE = ROOT / "outputs" / "skill_lexicon.csv"
 
 LATIN_RE = re.compile(r"[A-Za-z0-9+#./\- ]+")
+# 大小写混排的 ReAct（Agent 推理模式）不等于前端 React 框架，避免误识别为缺失技能
+_AMBIGUOUS_CASE_SKIPS = {("React", "ReAct")}
 
 
 def compile_alias(alias: str) -> re.Pattern:
@@ -59,6 +61,8 @@ class LexiconMatcher:
         hits: list[tuple[int, int, str]] = []
         for name, pattern in self._flat:
             for m in pattern.finditer(text):
+                if (name, m.group(0)) in _AMBIGUOUS_CASE_SKIPS:
+                    continue
                 hits.append((m.start(), m.end(), name))
         # 起点 升序、区间更长优先，贪心占用不重叠区间
         hits.sort(key=lambda h: (h[0], -(h[1] - h[0])))
@@ -82,7 +86,9 @@ class LexiconMatcher:
         if raw in self.patterns:
             return raw
         for name, pattern in self._flat:
-            if pattern.search(raw):
+            for m in pattern.finditer(raw):
+                if (name, m.group(0)) in _AMBIGUOUS_CASE_SKIPS:
+                    continue
                 return name
         return None
 

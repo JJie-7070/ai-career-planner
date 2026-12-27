@@ -48,7 +48,7 @@ from server.app.services.learning_plan import (
     update_task_fields,
     update_task_status,
 )
-from server.app.services.match_store import save_match_result
+from server.app.services.match_store import get_latest_match, save_match_result
 from server.app.services.matching import run_match
 from server.app.services.profile_supplement import supplement_profile_from_text
 from server.app.services.report import (
@@ -582,10 +582,17 @@ def h_run_match(args: MatchRunArgs, ctx: AgentContext, emit) -> dict:
 
 def _report_chain(student_id: int, job_code: str, progress) -> dict:
     """与 POST /api/reports 任务主体同链路：生成 → 完整性检查 → 入库。"""
-    report = generate_report(student_id, job_code, None, progress=progress)
+    # 复用该学生该岗位最近一次匹配快照，让报告第一章能展示完整匹配结果与证据链
+    latest = get_latest_match(student_id, job_code)
+    match_result_id = int(latest["id"]) if latest else 0
+    report = generate_report(
+        student_id, job_code, None, progress=progress, match_result_id=match_result_id or None
+    )
     progress(95, "检查报告完整性并保存")
     completeness = check_completeness(report)
-    report_id = save_report(student_id, job_code, report, completeness)
+    report_id = save_report(
+        student_id, job_code, report, completeness, match_result_id=match_result_id
+    )
     return {"id": report_id, "complete": completeness.get("complete", True)}
 
 
@@ -756,7 +763,7 @@ def h_plan_tasks(args: StudentRef, ctx: AgentContext, emit) -> dict:
 
 @register_tool(
     "sync_profile_from_task",
-    "把已完成任务映射的技能同步进学生画像（写操作，需用户确认；确定性更新，无 LLM）",
+    "把已完成任务映射的技能同步进学生画像，并自动更新当前岗位匹配结果（写操作，需用户确认）",
     TaskRef,
     requires_confirm=True,
     card_type="sync",

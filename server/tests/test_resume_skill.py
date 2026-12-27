@@ -229,6 +229,17 @@ class TestRender:
         with pytest.raises(resume_skill.ResumeSkillError, match="模板不存在"):
             render_resume_docx("nope", content)
 
+    @pytest.mark.parametrize("template_id", ["tech", "campus", "data"])
+    def test_templates_use_compact_a4_layout(self, template_id):
+        content = parse_resume_text(RESUME_TEXT)
+        doc = Document(io.BytesIO(render_resume_docx(template_id, content)))
+        sec = doc.sections[0]
+        assert abs(sec.page_width.mm - 210) < 1
+        assert abs(sec.page_height.mm - 297) < 1
+        normal = doc.styles["Normal"]
+        assert normal.paragraph_format.line_spacing == 1.0
+        assert normal.paragraph_format.space_after.pt == 0
+
     def test_render_empty_section_removes_heading(self):
         content = parse_resume_text("李四\n电话 13900002222\n\n教育背景\nXX大学 计算机 本科\n")
         data = render_resume_docx("tech", content)

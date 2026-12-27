@@ -12,7 +12,7 @@
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from server.app.core.auth import get_optional_user
 from server.app.core.db import get_conn
@@ -20,6 +20,7 @@ from server.app.core.errors import service_error
 from server.app.core.ownership import accessible_student_ids, assert_student_access
 from server.app.models.report import CareerReport
 from server.app.services.docx_export import MEDIA_TYPE, export_docx
+from server.app.services.match_store import get_match_result
 from server.app.services.report import (
     check_completeness,
     compare_report_version,
@@ -46,6 +47,9 @@ class ReportCreateRequest(BaseModel):
     weights: dict[str, float] | None = Field(
         default=None, description="四维权重，留空用默认 0.2/0.4/0.2/0.2"
     )
+    match_result_id: int | None = Field(
+        default=None, description="复用已落库的匹配结果 id（需与 student_id/job_code 一致；留空则现场重新匹配）"
+    )
 
 
 class ReportUpdateRequest(BaseModel):
@@ -66,12 +70,25 @@ class PolishRequest(BaseModel):
     section: Literal["学生概况", "行动计划", "维度解读"]
 
 
-def _run_report_task(student_id: int, job_code: str, weights: dict | None, progress) -> dict:
+def _run_report_task(
+    student_id: int, job_code: str, weights: dict | None, progress, match_result_id: int | None = None
+) -> dict:
     """报告任务主体：生成 → 完整性检查 → 入库，返回与旧同步接口一致的结构。"""
-    report = generate_report(student_id, job_code, weights, progress=progress)
+    # 仅当匹配记录确属该学生与岗位时才关联，避免把其它岗位/学生的快照写进报告
+    effective_match_id = 0
+    if match_result_id:
+        record = get_match_result(int(match_result_id))
+        if record and int(record["student_id"]) == int(student_id) and record["job_code"] == job_code:
+            effective_match_id = int(match_result_id)
+    report = generate_report(
+        student_id, job_code, weights, progress=progress,
+        match_result_id=effective_match_id or None,
+    )
     progress(95, "检查报告完整性并保存")
     completeness = check_completeness(report)
-    report_id = save_report(student_id, job_code, report, completeness)
+    report_id = save_report(
+        student_id, job_code, report, completeness, match_result_id=effective_match_id
+    )
     return {"id": report_id, "report": report.model_dump(), "completeness": completeness}
 
 
@@ -95,7 +112,9 @@ def create_report(
         background_tasks,
         "report",
         req.model_dump(),
-        lambda progress: _run_report_task(req.student_id, req.job_code, req.weights, progress),
+        lambda progress: _run_report_task(
+            req.student_id, req.job_code, req.weights, progress, req.match_result_id
+        ),
     )
     return {"task_id": task_id, "type": "report"}
 
@@ -146,6 +165,8 @@ def patch_report(
         raise HTTPException(status_code=400, detail="未提供任何要修改的章节")
     try:
         report, completeness = update_report(report_id, updates)
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="报告内容结构不合法，请检查提交的章节字段")
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     return {"report": report.model_dump(), "completeness": completeness}
@@ -159,6 +180,8 @@ def polish(report_id: int, req: PolishRequest, user: dict | None = Depends(get_o
     assert_student_access(data["student_id"], user)
     try:
         report = polish_report_section(CareerReport.model_validate(data["report"]), req.section)
+    except ValidationError:
+        raise HTTPException(status_code=400, detail="润色结果格式校验失败，请稍后重试")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:  # noqa: BLE001 上游/运行时异常统一脱敏

@@ -1,7 +1,43 @@
 <template>
-  <div class="page-sheet">
+  <div :class="embedded ? 'report-embedded' : 'page-sheet'">
     <!-- ======== 列表模式 ======== -->
     <template v-if="mode === 'list'">
+      <!-- 合并页：无报告时只展示“基于当前匹配生成生涯规划”内联入口，不再单独展示报告列表 -->
+      <template v-if="embedded">
+        <el-card class="page-card" shadow="never">
+          <template #header><span class="card-title">生涯规划</span></template>
+          <el-alert
+            v-if="prereqHint"
+            type="warning"
+            :title="prereqHint.message"
+            :closable="true"
+            class="prereq-hint"
+          >
+            <el-button size="small" plain type="primary" @click="router.push(prereqHint.path)">
+              {{ prereqHint.label }}
+            </el-button>
+          </el-alert>
+          <div class="gen-inline">
+            <div class="gen-inline-info">
+              <div class="gen-inline-title">基于当前匹配结果生成生涯规划</div>
+              <div class="gen-inline-sub">
+                {{ currentJobLabel || '请先在上方选择目标岗位并开始匹配' }}
+              </div>
+            </div>
+            <el-button type="primary" :loading="generating" :disabled="!canGenerate" @click="generate">
+              生成生涯规划
+            </el-button>
+          </div>
+          <ProgressSteps
+            v-if="generating"
+            :steps="genSteps"
+            :active="genActive"
+            :elapsed="genElapsed"
+            :tip="genTip"
+          />
+        </el-card>
+      </template>
+      <template v-else>
       <el-card class="page-card" shadow="never">
         <template #header>
           <div class="card-head">
@@ -21,7 +57,7 @@
           </el-button>
         </el-alert>
         <el-form inline>
-          <el-form-item label="画像">
+          <el-form-item v-if="!embedded" label="画像">
             <el-select
               v-if="students.length > 1"
               v-model="studentId"
@@ -107,6 +143,7 @@
           </el-table-column>
         </el-table>
       </el-card>
+      </template>
     </template>
 
     <!-- ======== 详情模式 ======== -->
@@ -117,7 +154,7 @@
         <template #header>
           <div class="card-head">
             <div>
-              <el-button :icon="'ArrowLeft'" link @click="backToList">返回列表</el-button>
+              <el-button v-if="!embedded" :icon="'ArrowLeft'" link @click="backToList">返回列表</el-button>
               <el-button type="primary" plain :icon="'Download'" @click="exportReport(detail.id)">
                 导出 Word
               </el-button>
@@ -173,11 +210,11 @@
           <div class="prose">{{ report.学生概况 }}</div>
         </el-card>
 
-        <!-- 匹配分析 -->
-        <el-card id="sec-匹配分析" shadow="never" class="section-card">
+        <!-- 匹配结果：统一报告第一章（完整匹配结果 + 四方面依据 + 技能明细） -->
+        <el-card id="sec-匹配结果" shadow="never" class="section-card">
           <template #header>
             <div class="sec-head">
-              <span class="section-title">匹配分析</span>
+              <span class="section-title">匹配结果</span>
               <span class="sec-actions">
                 <el-button size="small" :icon="'Edit'" plain @click="openEditNotes">编辑维度解读</el-button>
                 <el-button
@@ -208,19 +245,59 @@
             </span>
           </div>
 
-          <el-row :gutter="20">
-            <el-col :xs="24" :md="9">
-              <RadarChart :indicators="radarIndicators" :series="radarSeries" :height="240" radius="58%" />
-            </el-col>
-            <el-col :xs="24" :md="15">
-              <div class="dims-grid">
-                <div v-for="(score, dim) in matchAnalysis.维度得分" :key="dim" class="dim-cell">
-                  <div class="dim-head"><span>{{ dim }}</span><span class="dim-score">{{ score }} 分</span></div>
-                  <el-progress :percentage="Math.round(score)" :color="progressColor(score)" :stroke-width="12" :show-text="false" />
+          <template v-if="matchSnapshot">
+            <el-row :gutter="20">
+              <el-col :xs="24" :md="9">
+                <RadarChart :indicators="snapshotIndicators" :series="snapshotSeries" :height="240" radius="58%" />
+              </el-col>
+              <el-col :xs="24" :md="15">
+                <div class="dims-grid">
+                  <div v-for="d in matchSnapshot.dimensions" :key="d.维度" class="dim-cell">
+                    <div class="dim-head"><span>{{ d.维度 }}</span><span class="dim-score">得分 {{ d.得分 }}（占比 {{ (d.权重 * 100).toFixed(0) }}%）</span></div>
+                    <el-progress :percentage="Math.round(d.得分)" :stroke-width="12" :show-text="false" />
+                  </div>
+                </div>
+              </el-col>
+            </el-row>
+
+            <h4 class="sub-title">技能匹配</h4>
+            <div class="skill-group">
+              <span class="skill-label">岗位要求</span>
+              <div class="tags">
+                <el-tag v-for="s in matchSnapshot.技能匹配?.required_skills || []" :key="s" effect="plain">{{ s }}</el-tag>
+              </div>
+            </div>
+            <div class="skill-group">
+              <span class="skill-label">已具备</span>
+              <div class="tags">
+                <el-tag v-for="s in matchSnapshot.技能匹配?.matched_skills || []" :key="s" type="success">{{ s }}</el-tag>
+                <span v-if="!(matchSnapshot.技能匹配?.matched_skills || []).length" class="note-text">暂无命中技能</span>
+              </div>
+            </div>
+            <div class="skill-group">
+              <span class="skill-label">缺失技能</span>
+              <div class="tags">
+                <el-tag v-for="s in matchSnapshot.技能匹配?.missing_skills || []" :key="s" type="danger" effect="light">{{ s }}</el-tag>
+                <span v-if="!(matchSnapshot.技能匹配?.missing_skills || []).length" class="note-text">暂无缺失技能</span>
+              </div>
+            </div>
+            <div v-if="matchSnapshot.技能匹配?.长尾归一记录?.length" class="skill-group">
+              <span class="skill-label">技能识别</span>
+              <div class="notes">
+                <div v-for="(row, i) in matchSnapshot.技能匹配.长尾归一记录" :key="i" class="evidence-line">
+                  · {{ row.term }} → {{ row.normalized || '暂未匹配到标准技能' }}
                 </div>
               </div>
-            </el-col>
-          </el-row>
+            </div>
+          </template>
+          <template v-else>
+            <div class="dim-summary">
+              <span v-for="(score, dim) in matchAnalysis.维度得分" :key="dim" class="dim-chip">
+                {{ dim }} <b>{{ score }}</b>
+              </span>
+            </div>
+            <div class="match-detail-hint">历史报告仅保存匹配摘要；重新匹配后生成的报告会包含完整四方面依据。</div>
+          </template>
 
           <el-row :gutter="16" class="adv-row">
             <el-col :xs="24" :md="12">
@@ -239,25 +316,23 @@
             <span class="note-text">{{ note.解读 }}</span>
           </div>
 
-          <h4 class="sub-title">技能匹配</h4>
-          <div class="skill-group">
-            <span class="skill-label">命中技能</span>
-            <div class="tags">
-              <el-tag v-for="s in matchAnalysis.技能匹配?.命中技能" :key="s" type="success" size="small">{{ s }}</el-tag>
-            </div>
-          </div>
-          <div class="skill-group">
-            <span class="skill-label">缺失技能</span>
-            <div class="tags">
-              <el-tag v-for="s in matchAnalysis.技能匹配?.缺失技能" :key="s" type="danger" size="small" effect="light">{{ s }}</el-tag>
-            </div>
-          </div>
-          <div class="skill-group">
-            <span class="skill-label">技能名称识别</span>
-            <div class="notes">
-              <div v-for="(s, i) in matchAnalysis.技能匹配?.长尾归一" :key="i" class="evidence-line">· {{ s }}</div>
-            </div>
-          </div>
+          <template v-if="matchSnapshot">
+            <h4 class="sub-title">四方面得分依据</h4>
+            <el-collapse>
+              <el-collapse-item v-for="d in matchSnapshot.dimensions" :key="d.维度" :name="d.维度">
+                <template #title>
+                  <span class="chain-title">{{ d.维度 }}（得分 {{ d.得分 }}）</span>
+                </template>
+                <div v-if="Array.isArray(d.证据链)">
+                  <div v-for="(line, i) in d.证据链" :key="i" class="evidence-line">· {{ formatChainLine(line) }}</div>
+                </div>
+                <div v-else>
+                  <div v-if="d.证据链?.summary" class="evidence-summary">{{ humanizeEvidence(d.证据链.summary) }}</div>
+                  <div v-for="(line, i) in d.证据链?.items || []" :key="i" class="evidence-line">· {{ formatChainLine(line) }}</div>
+                </div>
+              </el-collapse-item>
+            </el-collapse>
+          </template>
         </el-card>
 
         <!-- 职业目标与路径 -->
@@ -454,7 +529,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -464,6 +539,7 @@ import {
   getPortrait,
   getReport,
   getStudent,
+  getMatchHistoryById,
   listPortraits,
   listReports,
   listStudents,
@@ -473,12 +549,20 @@ import {
   pollTask,
   downloadReportExport,
 } from '../api'
-import RadarChart from '../components/RadarChart.vue'
 import ProgressSteps from '../components/ProgressSteps.vue'
+import RadarChart from '../components/RadarChart.vue'
 import { flow, setFlow, clearFlow } from '../composables/useFlow'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
 import { profileLabel } from '../utils/profileLabel'
 
+const props = defineProps({
+  embedded: { type: Boolean, default: false },
+  initialStudentId: { type: [Number, String], default: null },
+  initialJobCode: { type: String, default: '' },
+  initialJobName: { type: String, default: '' },
+  matchResultId: { type: [Number, String], default: 0 },
+})
+const emit = defineEmits(['detail-change', 'context-change'])
 const route = useRoute()
 const router = useRouter()
 const mode = ref('list')
@@ -520,7 +604,48 @@ const onReportTaskUpdate = (task) => {
 onBeforeUnmount(stopGenProgress)
 
 const detail = ref(null)
+// 报告关联的匹配快照（统一报告第一章：完整匹配结果与证据链；旧报告无关联时回退报告内摘要）
+const matchSnapshot = ref(null)
 const loadingDetail = ref(false)
+// 深链 ?report_id=N 打开期间暂停按当前岗位/学生自动同步，避免旧报告被最新报告覆盖
+const deepLinkPending = ref(Number(route.query.report_id) > 0)
+watch(
+  () => mode.value,
+  (m) => emit('detail-change', m === 'detail')
+)
+const ensureJobOption = (code, name = '', company = '') => {
+  if (!code || !name) return
+  if (!jobOptions.value.some((it) => it.job_code === code)) {
+    jobOptions.value = [{ job_code: code, 职位名称: name, 公司全称: company }, ...jobOptions.value]
+  }
+}
+watch(
+  () => props.initialJobName,
+  (v) => ensureJobOption(jobCode.value, v)
+)
+watch(
+  () => props.initialJobCode,
+  async (v) => {
+    if (!v || v === jobCode.value || deepLinkPending.value) return
+    jobCode.value = v
+    ensureJobOption(v, props.initialJobName)
+    if (props.embedded) await syncEmbeddedReport()
+  }
+)
+watch(
+  () => props.initialStudentId,
+  async (v) => {
+    const sid = Number(v || 0)
+    if (!sid || sid === Number(studentId.value) || deepLinkPending.value) return
+    studentId.value = sid
+    setCurrentStudent(sid)
+    if (props.embedded) {
+      await syncEmbeddedReport()
+    } else if (mode.value === 'detail') {
+      backToList()
+    }
+  }
+)
 const polishing = ref('')
 const saving = ref(false)
 
@@ -561,6 +686,50 @@ const notesDraft = ref([])
 const editPlanVisible = ref(false)
 const planDraft = ref([])
 
+const currentJobLabel = computed(() => {
+  const found = jobOptions.value.find((it) => it.job_code === jobCode.value)
+  if (found?.职位名称) return `${found.职位名称}${found.公司全称 ? ' · ' + found.公司全称 : ''}`
+  if (props.initialJobName) return props.initialJobName
+  return jobCode.value || ''
+})
+const canGenerate = computed(() => !!studentId.value && !!jobCode.value && !generating.value)
+// 合并页内联展示：按当前学生+岗位自动加载对应报告（最新一份），无报告则显示生成入口
+const syncEmbeddedReport = async () => {
+  if (!props.embedded) return
+  if (!studentId.value || !jobCode.value) {
+    if (mode.value === 'detail') backToList()
+    return
+  }
+  try {
+    const data = await listReports(studentId.value)
+    items.value = data.items || []
+    const found = items.value.find((r) => r.job_code === jobCode.value)
+    if (found) {
+      if (detail.value?.id !== found.id) await openDetail(found.id)
+    } else {
+      mode.value = 'list'
+      detail.value = null
+      matchSnapshot.value = null
+      if (data.items.some((r) => Number(r.student_id) === Number(studentId.value))) {
+        setFlow({ student_id: Number(studentId.value), match_done: true, report_done: true })
+      }
+    }
+  } catch { /* 列表读取失败保持当前状态 */ }
+}
+// 合并页重新匹配后切回生成入口：旧报告仍保留在库中，避免与上方最新匹配结果同时展示造成重复
+const showGenerateEntry = () => {
+  if (mode.value !== 'list') {
+    mode.value = 'list'
+    detail.value = null
+    matchSnapshot.value = null
+    openPlanBasis.value = {}
+  }
+  if (props.embedded && route.query.report_id) {
+    const { report_id: _removed, ...rest } = route.query
+    router.replace({ path: route.path, query: rest })
+  }
+}
+defineExpose({ showGenerateEntry })
 const report = computed(() => detail.value?.report || {})
 const matchAnalysis = computed(() => report.value.匹配分析 || {})
 const careerGoal = computed(() => report.value.职业目标与路径 || {})
@@ -568,7 +737,7 @@ const plan = computed(() => report.value.行动计划 || [])
 const evaluation = computed(() => report.value.评估与调整 || {})
 
 // ---- 章节锚点导航（M5） ----
-const tocSections = computed(() => ['学生概况', '匹配分析', '职业目标与路径', '行动计划', '评估与调整'])
+const tocSections = computed(() => ['学生概况', '匹配结果', '职业目标与路径', '行动计划', '评估与调整'])
 const activeSection = ref('')
 const tocCollapsed = ref(false)
 const openPlanBasis = ref({})
@@ -585,10 +754,41 @@ const scrollToSection = (name) => {
 
 const levelTag = (lv) =>
   (/优秀|高|A/.test(lv) ? 'success' : /良好|中|B/.test(lv) ? 'warning' : 'info')
-const progressColor = (v) =>
-  v >= 80 ? '#67c23a' : v >= 60 ? '#e6a23c' : '#f56c6c'
-const progressColorFn = (v) =>
-  v >= 80 ? '#67c23a' : v >= 60 ? '#e6a23c' : '#f56c6c'
+
+// 匹配快照辅助展示（与匹配结果页同一口径）
+const snapshotIndicators = computed(() =>
+  (matchSnapshot.value?.dimensions || []).map((d) => ({ name: d.维度, max: 100 }))
+)
+const snapshotSeries = computed(() => [
+  { name: '学生得分', value: (matchSnapshot.value?.dimensions || []).map((d) => d.得分) },
+])
+const humanizeEvidence = (text) =>
+  String(text ?? '')
+    .replace(/（任务《[^》]*》验收完成）/g, '（成长计划验收）')
+    .replace(/简历未体现/g, '画像未体现')
+    .replace(/岗位未明确该维度，按中性分计/g, '岗位描述未明确该维度，按居中水平计分')
+    .replace(/JD 未识别出词表技能，技能维度按低置信分处理/g, '未识别到明确技能要求，技能维度按较低分处理')
+    .replace(/词表技能/g, '标准技能')
+    .replace(/词表/g, '标准技能')
+const clipEvidence = (text, max = 110) =>
+  text.length > max ? `${text.slice(0, max)}…` : text
+const formatChainLine = (item) => {
+  if (item && typeof item === 'object') {
+    const head = item['项'] || item['技能'] || item['维度'] || ''
+    const status = item['状态'] ? `（${humanizeEvidence(item['状态'])}）` : ''
+    const parts = []
+    const job = humanizeEvidence(item['岗位依据'])
+      .replace(/^(岗位要求|任职要求|岗位职责)[:：]\s*/, '')
+      .trim()
+    const student = humanizeEvidence(item['学生依据']).trim()
+    const note = humanizeEvidence(item['说明']).trim()
+    if (job) parts.push(`岗位要求：${clipEvidence(job)}`)
+    if (student) parts.push(`画像依据：${student}`)
+    if (note) parts.push(note)
+    return [head ? humanizeEvidence(head) + status : '', ...parts].filter(Boolean).join('｜')
+  }
+  return humanizeEvidence(item)
+}
 
 // ---- 下一步动作（阶段 A/C/D）：报告 = 目标岗位上下文 ----
 // 旧「面试准备包 + 逐题演练」已由 /interview 语音模拟面试替代；旧简历建议已升级为简历优化 Skill。
@@ -610,20 +810,6 @@ const goPlan = () => {
   if (!detail.value) return
   router.push({ path: '/plan', query: { student_id: detail.value.student_id } })
 }
-
-// 匹配分析雷达（维度得分）
-const dimOrder = ['基础要求', '职业技能', '职业素养', '发展潜力']
-const radarIndicators = computed(() =>
-  Object.keys(matchAnalysis.value.维度得分 || {}).map((name) => ({ name, max: 100 }))
-)
-const radarSeries = computed(() => [
-  {
-    name: '维度得分',
-    value: dimOrder
-      .filter((d) => matchAnalysis.value.维度得分?.[d] != null)
-      .map((d) => matchAnalysis.value.维度得分[d]),
-  },
-])
 
 const searchJobs = async (query) => {
   jobSearching.value = true
@@ -694,11 +880,22 @@ const removeReport = async (id) => {
   try {
     await deleteReport(id)
     ElMessage.success('报告已删除')
-    if (mode.value === 'detail' && detail.value?.id === id) {
-      mode.value = 'list'
-      detail.value = null
+    // 清理深链里的 report_id，避免刷新后再次请求已删除的报告
+    if (route.query.report_id) {
+      const { report_id: _removed, ...rest } = route.query
+      router.replace({ path: route.path, query: rest })
     }
-    await fetchList()
+    if (props.embedded) {
+      // 合并页：删除后按当前学生+岗位重新同步，存在其它报告则继续展示，否则回到生成入口
+      await syncEmbeddedReport()
+    } else {
+      if (mode.value === 'detail' && detail.value?.id === id) {
+        mode.value = 'list'
+        detail.value = null
+        matchSnapshot.value = null
+      }
+      await fetchList()
+    }
   } catch (err) {
     ElMessage.error(err?.message || '删除失败，请稍后重试')
   }
@@ -728,6 +925,7 @@ const generate = async () => {
     const { task_id } = await createReport({
       student_id: studentId.value,
       job_code: jobCode.value,
+      match_result_id: Number(props.matchResultId || 0) || undefined,
     })
     const data = await pollTask(task_id, onReportTaskUpdate)
     ElMessage.success('报告已生成')
@@ -751,8 +949,16 @@ const openDetail = async (id) => {
   mode.value = 'detail'
   loadingDetail.value = true
   openPlanBasis.value = {}
+  matchSnapshot.value = null
   try {
     detail.value = await getReport(id)
+    const mid = Number(detail.value?.match_result_id || 0)
+    if (mid) {
+      try {
+        const rec = await getMatchHistoryById(mid)
+        if (rec?.result) matchSnapshot.value = rec.result
+      } catch { /* 匹配快照缺失时回退报告内摘要 */ }
+    }
   } finally {
     loadingDetail.value = false
   }
@@ -761,6 +967,7 @@ const openDetail = async (id) => {
 const backToList = () => {
   mode.value = 'list'
   detail.value = null
+  matchSnapshot.value = null
   fetchList()
 }
 
@@ -836,11 +1043,15 @@ const savePlan = async () => {
 
 // ---- 润色 ----
 const polish = async (section) => {
-  await ElMessageBox.confirm(
-    `将润色「${section}」章节并覆盖当前内容，确定继续？`,
-    '润色确认',
-    { type: 'warning' }
-  )
+  try {
+    await ElMessageBox.confirm(
+      `将润色「${section}」章节并覆盖当前内容，确定继续？`,
+      '润色确认',
+      { type: 'warning' }
+    )
+  } catch {
+    return
+  }
   polishing.value = section
   try {
     applyReport(await polishReport(detail.value.id, section))
@@ -860,10 +1071,12 @@ onMounted(async () => {
   // 前置提醒（非阻塞）：优先路由 query → 流程状态 → 全局当前学生 → 仅有一份画像时兜底
   const onlyStudentId = students.value.length === 1 ? students.value[0]?.student_id : 0
   const savedSid = Number(
-    route.query.student_id || flow.student_id || currentStudentId.value || onlyStudentId || 0
+    route.query.student_id || props.initialStudentId || flow.student_id || currentStudentId.value || onlyStudentId || 0
   )
   if (!savedSid) {
-    prereqHint.value = { message: '生成生涯报告需要先完成学生画像，请上传简历或填写信息', path: '/student', label: '前往学生画像' }
+    if (!Number(route.query.report_id)) {
+      prereqHint.value = { message: '生成生涯报告需要先完成学生画像，请上传简历或填写信息', path: '/student', label: '前往学生画像' }
+    }
   } else {
     try {
       await getStudent(savedSid)
@@ -889,24 +1102,25 @@ onMounted(async () => {
     studentId.value = qStudent
     setCurrentStudent(qStudent)
   }
-  const qJob = route.query.job_code || flow.job_code
+  const qJob = Number(route.query.report_id)
+    ? ''
+    : (route.query.job_code || props.initialJobCode || flow.job_code)
 
   searchJobs('')
   if (qJob) {
+    ensureJobOption(qJob, props.initialJobName)
+    jobCode.value = qJob
     try {
-      const detail = await getPortrait(qJob)
-      if (!jobOptions.value.some((it) => it.job_code === qJob)) {
-        jobOptions.value = [
-          { job_code: qJob, 职位名称: detail.职位名称, 公司全称: detail.公司全称 },
-          ...jobOptions.value,
-        ]
-      }
-      jobCode.value = qJob
+      const jobDetail = await getPortrait(qJob)
+      ensureJobOption(qJob, jobDetail.职位名称, jobDetail.公司全称)
     } catch {
-      // 无画像时保持空选择
+      // 无画像时保留已有名称或空选择
     }
   }
-  fetchList()
+  await fetchList()
+  if (props.embedded && !Number(route.query.report_id)) {
+    await syncEmbeddedReport()
+  }
 
   // 报告深链：/reports?report_id=N 直接打开指定报告
   const qReport = Number(route.query.report_id)
@@ -916,6 +1130,7 @@ onMounted(async () => {
       if (detail.value) {
         studentId.value = detail.value.student_id
         jobCode.value = detail.value.job_code
+        ensureJobOption(detail.value.job_code, detail.value.职位名称, detail.value.公司全称)
         setCurrentStudent(detail.value.student_id)
         setFlow({
           student_id: detail.value.student_id,
@@ -925,9 +1140,18 @@ onMounted(async () => {
           match_done: true,
           report_done: true,
         })
+        // 合并页：把报告所属学生/岗位回传给父页，保持顶部表单与报告一致
+        emit('context-change', {
+          student_id: detail.value.student_id,
+          job_code: detail.value.job_code,
+          job_name: detail.value.职位名称 || '',
+          company: detail.value.公司全称 || '',
+        })
       }
+      deepLinkPending.value = false
     } catch {
       // 报告不存在等错误已由拦截器提示，回到列表模式
+      deepLinkPending.value = false
       mode.value = 'list'
       prereqHint.value = null
     }
@@ -936,16 +1160,16 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.card-head { display: flex; justify-content: space-between; align-items: center; }
-.profile-static { color: var(--warm-text); font-size: 14px; }
-.card-head > div { display: flex; gap: 10px; align-items: center; }
+.card-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+.profile-static { color: var(--warm-text); font-size: 15px; }
+.card-head > div { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .card-title { font-weight: 600; }
-.header-note { font-size: 13px; color: var(--warm-text-muted); }
+.header-note { font-size: 14px; color: var(--warm-text-muted); }
 .missing-alert { margin-bottom: 16px; }
 .prereq-hint { margin-bottom: 4px; }
 .missing-tag { margin-left: 6px; }
 .report-title { text-align: center; margin: 8px 0 6px; color: var(--warm-text); }
-.report-meta { text-align: center; font-size: 13px; color: var(--warm-text-muted); margin-bottom: 20px; }
+.report-meta { text-align: center; font-size: 14px; color: var(--warm-text-muted); margin-bottom: 20px; }
 .section-card { margin-bottom: 20px; }
 .section-card :deep(.el-card__header) {
   padding: 14px 0 12px;
@@ -969,32 +1193,52 @@ onMounted(async () => {
   background: #1f2329;
   flex-shrink: 0;
 }
-.sec-head { display: flex; justify-content: space-between; align-items: center; }
-.sec-actions { display: flex; gap: 8px; }
+.sec-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+.sec-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .prose { max-width: 820px; font-size: 15px; color: var(--warm-text); line-height: 1.9; white-space: pre-wrap; }
+.report-embedded { padding-top: 4px; }
+.gen-inline { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 0; }
+.gen-inline-title { font-size: 15px; font-weight: 600; color: var(--warm-text); }
+.gen-inline-sub { margin-top: 4px; font-size: 14px; color: var(--warm-text-muted); }
+.dims-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px 32px; margin-bottom: 8px; }
+.dim-head { display: flex; justify-content: space-between; margin-bottom: 4px; color: var(--warm-text); }
+.dim-score { font-size: 14px; color: var(--warm-text-muted); }
+.chain-title { font-weight: 500; }
+.evidence-summary { font-size: 15px; color: var(--warm-text-secondary); line-height: 1.8; margin-bottom: 6px; }
+.dim-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
+.dim-chip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #f5f6f8;
+  color: var(--warm-text-secondary);
+  font-size: 14px;
+}
+.dim-chip b { color: var(--warm-text); margin-left: 2px; }
+.match-detail-link { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; padding-top: 12px; border-top: 1px dashed #e5e7eb; }
+.match-detail-hint { font-size: 14px; color: var(--warm-text-muted); }
 .match-top { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
 .match-score .score-num { font-size: 32px; font-weight: 700; color: var(--warm-accent); }
 .match-score .score-unit { color: var(--warm-text-muted); }
-.weight-line { color: var(--warm-text-secondary); font-size: 13px; display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.weight-line { color: var(--warm-text-secondary); font-size: 14px; display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .w-tag { margin-right: 2px; }
 .dims-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px 32px; margin-bottom: 8px; }
 .dim-head { display: flex; justify-content: space-between; margin-bottom: 4px; color: var(--warm-text); }
-.dim-score { font-size: 13px; color: var(--warm-text-muted); }
+.dim-score { font-size: 14px; color: var(--warm-text-muted); }
 .adv-row { margin-top: 16px; }
 .sub-title { margin: 18px 0 8px; color: var(--warm-text); font-size: 15px; font-weight: 600; }
 .note-row { display: flex; gap: 10px; margin-bottom: 10px; align-items: flex-start; }
-.note-text { font-size: 14px; color: var(--warm-text-secondary); line-height: 1.8; }
+.note-text { font-size: 15px; color: var(--warm-text-secondary); line-height: 1.8; }
 .notes { flex: 1; }
 .skill-group { display: flex; gap: 12px; margin-bottom: 10px; }
-.skill-label { flex: 0 0 64px; color: var(--warm-text-secondary); font-size: 14px; line-height: 24px; }
+.skill-label { flex: 0 0 64px; color: var(--warm-text-secondary); font-size: 15px; line-height: 24px; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
-.evidence-line { font-size: 14px; color: var(--warm-text-secondary); line-height: 1.9; }
+.evidence-line { font-size: 15px; color: var(--warm-text-secondary); line-height: 1.9; }
 .goal-line { color: var(--warm-text); margin-bottom: 12px; }
 .path-timeline { padding: 4px 4px 4px 8px; }
 .path-alt { margin-left: 8px; }
 .plan-stage { margin-bottom: 16px; }
 .stage-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
-.stage-cycle { color: var(--warm-text-muted); font-size: 13px; }
+.stage-cycle { color: var(--warm-text-muted); font-size: 14px; }
 .plan-item { margin-bottom: 10px; }
 .plan-item-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .plan-action { flex: 1; color: var(--warm-text); line-height: 1.75; }
@@ -1009,7 +1253,7 @@ onMounted(async () => {
   border-radius: 999px;
   background: #f5f6f8;
   color: var(--warm-text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
   cursor: pointer;
 }
@@ -1022,7 +1266,7 @@ onMounted(async () => {
   border-radius: 6px;
   background: #f7f8fa;
   color: var(--warm-text-secondary);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.7;
 }
 .note-edit-row { display: flex; gap: 10px; margin-bottom: 12px; align-items: flex-start; }
@@ -1042,36 +1286,36 @@ onMounted(async () => {
 .prep-drill-btn { margin-left: auto; }
 .prep-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .prep-error { margin-bottom: 12px; }
-.prep-error-msg { font-size: 13px; color: var(--warm-text-secondary); margin-bottom: 8px; word-break: break-all; }
-.prep-menu-note { font-size: 12px; color: var(--warm-text-muted); margin-bottom: 12px; }
+.prep-error-msg { font-size: 14px; color: var(--warm-text-secondary); margin-bottom: 8px; word-break: break-all; }
+.prep-menu-note { font-size: 13px; color: var(--warm-text-muted); margin-bottom: 12px; }
 .prep-readiness { display: flex; align-items: center; gap: 12px; }
-.prep-readiness-label { color: var(--warm-text-secondary); font-size: 14px; }
+.prep-readiness-label { color: var(--warm-text-secondary); font-size: 15px; }
 .prep-section { margin-bottom: 14px; }
 .prep-label { color: var(--warm-text); font-weight: 600; margin-bottom: 6px; }
-.intro-brief { margin-top: 6px; color: var(--warm-text-muted); font-size: 13px; }
+.intro-brief { margin-top: 6px; color: var(--warm-text-muted); font-size: 14px; }
 .prep-cat { margin-right: 8px; }
 .prep-skill { font-weight: 500; margin-right: 8px; }
-.prep-qcount { color: var(--warm-text-muted); font-size: 12px; }
+.prep-qcount { color: var(--warm-text-muted); font-size: 13px; }
 .prep-question { margin-bottom: 10px; }
 .prep-q { color: var(--warm-text); line-height: 1.7; }
-.prep-kuocha { color: var(--warm-text-muted); font-size: 12px; margin-top: 2px; }
-.prep-point { color: var(--warm-text-secondary); font-size: 13px; line-height: 1.8; }
-.prep-follow { color: var(--warm-text-muted); font-size: 13px; }
-.prep-strategy { background: #f7f8fa; border-radius: 6px; padding: 8px 10px; font-size: 13px; color: var(--warm-text-secondary); line-height: 1.8; }
+.prep-kuocha { color: var(--warm-text-muted); font-size: 13px; margin-top: 2px; }
+.prep-point { color: var(--warm-text-secondary); font-size: 14px; line-height: 1.8; }
+.prep-follow { color: var(--warm-text-muted); font-size: 14px; }
+.prep-strategy { background: #f7f8fa; border-radius: 6px; padding: 8px 10px; font-size: 14px; color: var(--warm-text-secondary); line-height: 1.8; }
 .strategy-missing { color: #e6a23c; font-weight: 600; }
 .strategy-ok { color: #67c23a; font-weight: 600; }
 .drill-progress { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
-.drill-count { color: var(--warm-text-muted); font-size: 13px; flex-shrink: 0; }
+.drill-count { color: var(--warm-text-muted); font-size: 14px; flex-shrink: 0; }
 .drill-q { color: var(--warm-text); font-weight: 600; line-height: 1.7; margin-bottom: 6px; }
-.drill-hint { color: var(--warm-text-muted); font-size: 12px; margin-bottom: 8px; }
+.drill-hint { color: var(--warm-text-muted); font-size: 13px; margin-bottom: 8px; }
 .drill-feedback { margin-top: 10px; }
-.fb-row { display: flex; gap: 8px; margin-bottom: 6px; align-items: flex-start; line-height: 1.7; color: var(--warm-text-secondary); font-size: 13px; }
+.fb-row { display: flex; gap: 8px; margin-bottom: 6px; align-items: flex-start; line-height: 1.7; color: var(--warm-text-secondary); font-size: 14px; }
 .fb-row .el-tag { flex-shrink: 0; margin-top: 2px; }
 .drill-points { margin-top: 10px; background: #f7f8fa; border-radius: 6px; padding: 8px 10px; }
-.drill-points-title { color: var(--warm-text-muted); font-size: 12px; margin-bottom: 4px; }
-.drill-point { color: var(--warm-text-secondary); font-size: 13px; line-height: 1.8; }
+.drill-points-title { color: var(--warm-text-muted); font-size: 13px; margin-bottom: 4px; }
+.drill-point { color: var(--warm-text-secondary); font-size: 14px; line-height: 1.8; }
 .drill-actions { margin-top: 12px; display: flex; gap: 10px; }
-.cheatsheet-link { font-size: 13px; }
+.cheatsheet-link { font-size: 14px; }
 
 /* 章节锚点导航（M5）：独立侧栏，可收起，不遮挡正文与操作按钮 */
 .report-layout { display: flex; gap: 12px; align-items: flex-start; }
@@ -1089,12 +1333,12 @@ onMounted(async () => {
 .report-toc.collapsed { width: 48px; padding: 8px 4px; }
 .toc-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 6px; }
 .report-toc.collapsed .toc-head { justify-content: center; }
-.toc-title { font-size: 12px; color: var(--warm-text-muted); padding-left: 4px; }
+.toc-title { font-size: 13px; color: var(--warm-text-muted); padding-left: 4px; }
 .toc-toggle {
   border: none;
   background: #f5f6f8;
   color: var(--warm-text-secondary);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 20px;
   padding: 2px 6px;
   border-radius: 6px;
@@ -1104,7 +1348,7 @@ onMounted(async () => {
 .toc-toggle:hover { background: #e9ebee; color: var(--warm-text); }
 .toc-item {
   padding: 5px 8px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--warm-text-secondary);
   border-radius: 5px;
   cursor: pointer;
@@ -1121,9 +1365,9 @@ onMounted(async () => {
 /* 历史版本与对比（P2-3） */
 .ver-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px dashed #eef0f2; }
 .ver-main { min-width: 0; }
-.ver-title { font-size: 13px; color: var(--warm-text); font-weight: 500; }
-.ver-sub { font-size: 12px; color: var(--warm-text-muted); margin-top: 2px; }
+.ver-title { font-size: 14px; color: var(--warm-text); font-weight: 500; }
+.ver-sub { font-size: 13px; color: var(--warm-text-muted); margin-top: 2px; }
 .ver-compare { margin-top: 12px; background: #f7f8fa; border-radius: 8px; padding: 10px 12px; }
-.ver-compare-title { font-size: 13px; color: var(--warm-text); font-weight: 600; margin-bottom: 6px; }
-.ver-change { font-size: 13px; color: var(--warm-text-secondary); line-height: 1.8; }
+.ver-compare-title { font-size: 14px; color: var(--warm-text); font-weight: 600; margin-bottom: 6px; }
+.ver-change { font-size: 14px; color: var(--warm-text-secondary); line-height: 1.8; }
 </style>

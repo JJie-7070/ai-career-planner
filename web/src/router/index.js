@@ -27,13 +27,12 @@ const routes = [
     path: '/match',
     name: 'match',
     component: () => import('../views/Match.vue'),
-    meta: { title: '人岗匹配' },
+    meta: { title: '生涯报告' },
   },
+  // 合并页兼容：旧 /reports 深链重定向到 /match（保留 report_id/job_code 等参数）
   {
     path: '/reports',
-    name: 'reports',
-    component: () => import('../views/Reports.vue'),
-    meta: { title: '生涯报告' },
+    redirect: (to) => ({ path: '/match', query: { ...to.query } }),
   },
   {
     path: '/prep',

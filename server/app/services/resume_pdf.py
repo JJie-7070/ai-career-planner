@@ -7,8 +7,10 @@
 - 超时或环境缺少 LibreOffice 时抛出 PdfConvertError，由调用方决定回退。
 """
 
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -24,8 +26,25 @@ class PdfConvertError(RuntimeError):
     """PDF 转换失败（可预期错误：环境缺失、超时、转换异常）。"""
 
 
+def _default_soffice_candidates() -> list[Path]:
+    """常见默认安装路径（安装后未刷新 PATH 或进程未重启时仍能定位）。"""
+    if os.name == "nt":
+        paths: list[Path] = []
+        for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)"):
+            base = os.environ.get(env_key)
+            if base:
+                paths.append(Path(base) / "LibreOffice" / "program" / "soffice.exe")
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            paths.append(Path(local) / "Programs" / "LibreOffice" / "program" / "soffice.exe")
+        return paths
+    if sys.platform == "darwin":
+        return [Path("/Applications/LibreOffice.app/Contents/MacOS/soffice")]
+    return [Path("/usr/bin/soffice"), Path("/usr/bin/libreoffice"), Path("/snap/bin/libreoffice")]
+
+
 def find_soffice() -> str | None:
-    """定位 LibreOffice 可执行文件：SOFFICE_BIN 优先，其次 PATH 中的 soffice/libreoffice。"""
+    """定位 LibreOffice 可执行文件：SOFFICE_BIN 优先，其次 PATH 与常见默认安装路径。"""
     configured = get_env("SOFFICE_BIN", "soffice")
     if configured:
         candidate = Path(configured)
@@ -34,7 +53,13 @@ def find_soffice() -> str | None:
         found = shutil.which(configured)
         if found:
             return found
-    return shutil.which("soffice") or shutil.which("libreoffice")
+    found = shutil.which("soffice") or shutil.which("libreoffice")
+    if found:
+        return found
+    for candidate in _default_soffice_candidates():
+        if candidate.exists():
+            return str(candidate)
+    return None
 
 
 def convert_docx_to_pdf(

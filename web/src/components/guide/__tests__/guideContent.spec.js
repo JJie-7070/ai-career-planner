@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { GUIDE_CONTENT, getGuideContent } from '../guideContent.js'
 
-const ROUTES = ['workbench', 'student', 'explore', 'match', 'reports', 'prep', 'interview', 'plan']
+const ROUTES = ['workbench', 'student', 'explore', 'match', 'prep', 'interview', 'plan']
 
 describe('guideContent 页面提示配置', () => {
   it('覆盖全部主页面路由', () => {

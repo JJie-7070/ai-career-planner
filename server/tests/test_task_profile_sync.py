@@ -20,7 +20,7 @@ PROFILE = json.dumps({
 }, ensure_ascii=False)
 
 
-def _make_plan_with_done_task(skill_tags: list[str], status: str = "done"):
+def _make_plan_with_done_task(skill_tags: list[str], status: str = "done", job_code: str = ""):
     conn = get_conn()
     try:
         ensure_learning_tables(conn)
@@ -31,8 +31,8 @@ def _make_plan_with_done_task(skill_tags: list[str], status: str = "done"):
         )
         student_id = int(cur.lastrowid)
         cur = conn.execute(
-            "INSERT INTO learning_plans (student_id, job_code, title, weekly_hours) VALUES (?, '', '测试计划', 10)",
-            (student_id,),
+            "INSERT INTO learning_plans (student_id, job_code, title, weekly_hours) VALUES (?, ?, '测试计划', 10)",
+            (student_id, job_code),
         )
         plan_id = int(cur.lastrowid)
         cur = conn.execute(
@@ -102,3 +102,34 @@ class TestSyncProfile:
         _, _, task_id = _make_plan_with_done_task([])
         with pytest.raises(ValueError, match="未映射技能"):
             sync_task_to_profile(task_id)
+
+    def test_sync_updates_current_job_match(self):
+        from server.app.services.match_store import get_latest_match, save_match_result
+        from server.app.services.matching import run_match
+
+        conn = get_conn()
+        try:
+            conn.execute(
+                "INSERT INTO jobs (职位名称, 职位编码, 职位描述)"
+                " VALUES ('后端开发', 'CC_AUTO', '任职要求：熟悉 Java 与 Redis。')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        student_id, plan_id, task_id = _make_plan_with_done_task(["Redis"], job_code="CC_AUTO")
+        before = run_match(student_id, "CC_AUTO")
+        conn = get_conn()
+        try:
+            save_match_result(conn, student_id, "CC_AUTO", "single", before)
+        finally:
+            conn.close()
+
+        result = sync_task_to_profile(task_id, plan_id=plan_id)
+        assert result["match_updated"] is True
+        assert result["match"]["previous_total"] == before["总分"]
+        assert result["match"]["总分"] > before["总分"]
+        assert "当前岗位匹配已更新" in result["提示"]
+        latest = get_latest_match(student_id, "CC_AUTO")
+        assert latest["id"] == result["match"]["id"]
+        assert latest["total"] == result["match"]["总分"]
+        assert "Redis" in latest["result"]["技能匹配"]["matched_skills"]

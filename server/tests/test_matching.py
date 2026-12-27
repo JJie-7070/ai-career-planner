@@ -65,6 +65,13 @@ class TestLexiconMatcher:
         assert "深度学习" in matcher.scan("熟悉 CNN/Transformer 常用结构")
         assert "深度学习" in matcher.scan("ResNet18 经 INT8 量化")
 
+    def test_react_pattern_not_confused_with_react_framework(self, matcher):
+        # ReAct 是 Agent 推理模式，不是前端 React 框架
+        assert "React" not in matcher.scan("理解ReAct、Plan-and-Execute、多Agent协作")
+        assert "React" in matcher.scan("熟悉 React 与 Vue3 前端开发")
+        assert matcher.match_name("ReAct") is None
+        assert matcher.match_name("React") == "React"
+
 
 class TestNormalizeWeights:
     def test_default(self):
@@ -131,6 +138,15 @@ class TestBasicRequirements:
         edu = next(d for d in r["details"] if d["项"] == "学历")
         assert edu["得分"] == 30.0
 
+    def test_experience_requirement_with_words_between_year_and_experience(self):
+        r = score_basic_requirements(
+            "2年以上后端或全栈开发经验，其中至少1年大模型或AI应用开发经验",
+            _profile([], intern=True),
+        )
+        exp = next(d for d in r["details"] if d["项"] == "经验年限")
+        assert exp["得分"] == 50.0
+        assert "2 年经验" in exp["说明"]
+
 
 class TestVocationalSkills:
     def test_ratio(self, matcher):
@@ -180,6 +196,15 @@ class TestJobRequirementGroups:
         # 命中岗位标题核心技能时不受影响
         r2 = score_vocational_skills(jd, {"Java": "熟练"}, [], matcher, job_title="Java")
         assert r2["score"] == 100.0
+
+    def test_at_least_one_language_group(self, matcher):
+        jd = "熟悉Go/Java/Rust至少一门"
+        matched, _ = extract_student_skills(_profile(["Go：熟练"]), matcher)
+        r = score_vocational_skills(jd, matched, [], matcher)
+        assert len(r["requirement_groups"]) == 1
+        assert r["requirement_groups"][0]["类型"] == "任一"
+        assert r["missing_skills"] == []
+        assert r["score"] == 100.0
 
     def test_major_clause_not_skill_and_etc_enumeration_any_of(self, matcher):
         jd = (

@@ -12,7 +12,7 @@
 | Node.js | 20+（本机实测 24.x） |
 | Docker | Docker Engine 24+ / Docker Desktop，含 Compose v2（`env_file required:false` 需 Compose ≥ v2.24，本机实测 v5.1.3） |
 | 运行数据 | `data/app.db`（数据库，约 92MB），`outputs/skill_lexicon.csv`（技能词表），`docs/knowledge/`（知识库） |
-| PDF 导出 | 简历优化 PDF 依赖 LibreOffice headless 与中文字体；后端镜像已内置，本地开发环境需自行安装 LibreOffice（或通过 Docker Compose 验证 PDF） |
+| PDF 导出 | 简历优化 PDF 依赖 LibreOffice headless 与中文字体；后端镜像已内置，本地开发环境需自行安装 LibreOffice（Windows 可执行 `winget install --id TheDocumentFoundation.LibreOffice -e`，或设置 `SOFFICE_BIN`；默认安装路径会自动探测） |
 | 密钥 | 复制 `.env.example` 为 `.env`，填入自己的 `DEEPSEEK_API_KEY` / `DASHSCOPE_API_KEY`；使用登录账号、实时语音通话或多 worker 部署时必须配置固定的 `APP_SECRET`（用于签发登录访问令牌与短期通话票据，未配置时进程内临时生成，重启或跨进程会失效，旧登录状态需重新登录） |
 
 > 没有任何密钥时：确定性接口（岗位画像、历史匹配、群体洞察、成长计划查询等）可正常使用；依赖 LLM 的接口（Agent 对话、生涯报告生成、简历优化、模拟面试评估等）会报错提示。

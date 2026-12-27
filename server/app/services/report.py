@@ -340,15 +340,31 @@ def _llm_draft(context: dict) -> ReportDraft:
     return draft
 
 
-def generate_report(student_id: int, job_code: str, weights: dict | None = None, progress=None) -> CareerReport:
+def generate_report(
+    student_id: int,
+    job_code: str,
+    weights: dict | None = None,
+    progress=None,
+    match_result_id: int | None = None,
+) -> CareerReport:
     """生成完整报告：匹配 → 图谱 → 引用 → LLM 叙述 → 组装（不入库）。
 
+    match_result_id 非空且属于同一学生/岗位时，直接复用该次匹配快照，避免重复计算与展示不一致；
+    否则回退现场 run_match。
     progress：可选回调 (progress: int, stage: str) -> None，供异步任务上报真实阶段进度。
     """
     _report_progress = progress or (lambda p, s="": None)
 
-    _report_progress(5, "计算人岗匹配")
-    match = run_match(student_id, job_code, weights)
+    _report_progress(5, "读取人岗匹配结果")
+    match = None
+    if match_result_id:
+        from server.app.services.match_store import get_match_result  # noqa: PLC0415
+
+        record = get_match_result(int(match_result_id))
+        if record and int(record["student_id"]) == int(student_id) and record["job_code"] == job_code:
+            match = record["result"]
+    if match is None:
+        match = run_match(student_id, job_code, weights)
 
     _report_progress(15, "读取画像数据")
     conn = get_conn()
@@ -502,16 +518,24 @@ def polish_report_section(report: CareerReport, section: str) -> CareerReport:
 # ---------- 持久化（SubTask 6.2 手动编辑保存 / 6.3 导出取数） ----------
 
 
-def save_report(student_id: int, job_code: str, report: CareerReport, completeness: dict) -> int:
+def save_report(
+    student_id: int,
+    job_code: str,
+    report: CareerReport,
+    completeness: dict,
+    match_result_id: int = 0,
+) -> int:
     conn = get_conn()
     try:
         ensure_report_table(conn)
         cur = conn.execute(
-            "INSERT INTO reports (student_id, job_code, title, content_json, completeness_json) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO reports"
+            " (student_id, job_code, match_result_id, title, content_json, completeness_json) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
             (
                 student_id,
                 job_code,
+                int(match_result_id or 0),
                 report.标题,
                 report.model_dump_json(),
                 json.dumps(completeness, ensure_ascii=False),
@@ -675,7 +699,7 @@ def get_report(report_id: int) -> dict | None:
     try:
         ensure_report_table(conn)
         row = conn.execute(
-            "SELECT r.id, r.student_id, r.job_code, r.title, r.content_json, "
+            "SELECT r.id, r.student_id, r.job_code, r.match_result_id, r.title, r.content_json, "
             "r.completeness_json, r.created_at, r.updated_at, s.name AS student_name, "
             "j.职位名称, j.公司全称 FROM reports r "
             "LEFT JOIN students s ON r.student_id = s.id "
@@ -691,6 +715,7 @@ def get_report(report_id: int) -> dict | None:
         "student_id": row["student_id"],
         "student_name": row["student_name"],
         "job_code": row["job_code"],
+        "match_result_id": int(row["match_result_id"] or 0),
         "职位名称": row["职位名称"],
         "公司全称": row["公司全称"],
         "title": row["title"],
@@ -730,7 +755,7 @@ def list_reports(student_id: int | None = None, student_ids: list[int] | None = 
             params.extend(int(s) for s in student_ids)
         where = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
         rows = conn.execute(
-            "SELECT r.id, r.student_id, r.job_code, r.title, r.completeness_json, "
+            "SELECT r.id, r.student_id, r.job_code, r.match_result_id, r.title, r.completeness_json, "
             "r.created_at, r.updated_at, s.name AS student_name, j.职位名称, j.公司全称 "
             f"FROM reports r LEFT JOIN students s ON r.student_id = s.id "
             f"LEFT JOIN jobs j ON r.job_code = j.职位编码 {where} ORDER BY r.id DESC",
@@ -750,6 +775,7 @@ def list_reports(student_id: int | None = None, student_ids: list[int] | None = 
                 "student_id": r["student_id"],
                 "student_name": r["student_name"],
                 "job_code": r["job_code"],
+                "match_result_id": int(r["match_result_id"] or 0),
                 "职位名称": r["职位名称"],
                 "公司全称": r["公司全称"],
                 "title": r["title"],

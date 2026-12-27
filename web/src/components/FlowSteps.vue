@@ -3,12 +3,12 @@
     <el-steps align-center>
       <el-step
         v-for="s in steps"
-        :key="s.path"
+        :key="s.name"
         :title="s.title"
         :description="s.desc"
         :status="statusOf(s)"
         class="flow-step clickable"
-        :class="{ current: route.name === s.name }"
+        :class="{ current: isCurrent(s) }"
         @click="go(s)"
       />
     </el-steps>
@@ -30,7 +30,8 @@ const router = useRouter()
 const steps = [
   { name: 'student', path: '/student', title: '我的画像', desc: '上传/更新画像' },
   { name: 'match', path: '/match', title: '人岗匹配', desc: '四方面评分与依据', need: '我的画像' },
-  { name: 'reports', path: '/reports', title: '生涯报告', desc: '目标路径与行动计划', need: '人岗匹配' },
+  // 人岗匹配已并入生涯报告同一页面（匹配结果是报告第一章），步骤条保留三节点
+  { name: 'reports', path: '/match', title: '生涯报告', desc: '匹配结果与行动计划', need: '人岗匹配' },
 ]
 
 const progress = ref({ has_profile: false, has_match: false, has_report: false })
@@ -66,14 +67,21 @@ const prereqOk = (s) => {
   return true
 }
 
+const isCurrent = (s) => {
+  // 统一生涯报告页同时承载“匹配结果 + 生涯规划”：未生成报告时高亮匹配节点，已生成后高亮报告节点
+  if (s.name === 'reports') return route.name === 'match' && reportDone.value
+  if (s.name === 'match') return route.name === 'match' && !reportDone.value
+  return route.name === s.name
+}
+
 const statusOf = (s) => {
   const done = s.name === 'student' ? studentDone.value : s.name === 'match' ? matchDone.value : reportDone.value
   if (done) return 'success'
-  return route.name === s.name ? 'process' : 'wait'
+  return isCurrent(s) ? 'process' : 'wait'
 }
 
 const go = (s) => {
-  if (route.name === s.name) return
+  if (isCurrent(s)) return
   if (!prereqOk(s)) {
     ElMessage.warning(`请先完成：${s.need}`)
     return
@@ -83,7 +91,13 @@ const go = (s) => {
 
 // 学生切换 / 页面切换 / 匹配与报告生成后重新取事实状态
 watch(
-  [() => currentStudentId.value, () => route.name, () => flow.match_done, () => flow.report_done, () => flow.student_id],
+  [
+    () => currentStudentId.value,
+    () => route.name,
+    () => flow.match_done,
+    () => flow.report_done,
+    () => flow.student_id,
+  ],
   loadProgress
 )
 onMounted(loadProgress)

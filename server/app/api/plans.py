@@ -157,7 +157,7 @@ def sync_profile(
     task_id: int,
     user: dict | None = Depends(get_optional_user),
 ) -> dict:
-    """任务完成事实同步学生画像（D5）：确认式确定性增量更新（无 LLM）。"""
+    """任务完成事实同步学生画像（D5）：增量更新画像，并自动刷新当前岗位匹配结果。"""
     plan = _assert_plan_access(plan_id, user)
     _assert_plan_active(plan)
     try:

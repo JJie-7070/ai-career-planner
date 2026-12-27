@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from server.app.core.db import ensure_learning_tables, ensure_match_results_table, get_conn
 from server.app.core.llm import chat_json
 from server.app.services.learning_resources import find_resources
-from server.app.services.match_store import get_latest_match
+from server.app.services.match_store import get_latest_match, save_match_result
 
 MAX_SEEDS = 8  # 种子事项上限（控制 LLM 输入体积）
 MAX_TITLE_LEN = 26
@@ -747,22 +747,49 @@ def update_task_fields(plan_id: int, task_id: int, payload: dict) -> dict | None
     return get_plan(plan_id)
 
 
+def _refresh_match_after_sync(student_id: int, job_code: str) -> dict:
+    """画像新增技能后按原匹配权重重算当前岗位匹配，并落一条新的匹配历史。"""
+    from server.app.services.matching import run_match
+
+    latest = get_latest_match(student_id, job_code)
+    weights = latest["weights"] if latest else None
+    result = run_match(student_id, job_code, weights)
+    conn = get_conn()
+    try:
+        record_id = save_match_result(conn, student_id, job_code, "single", result)
+    finally:
+        conn.close()
+    skill = result.get("技能匹配") or {}
+    return {
+        "id": record_id,
+        "job_code": job_code,
+        "职位名称": result.get("职位名称", ""),
+        "previous_total": latest["total"] if latest else None,
+        "总分": result.get("总分"),
+        "匹配等级": result.get("匹配等级", ""),
+        "matched_skills": skill.get("matched_skills", []),
+        "missing_skills": skill.get("missing_skills", []),
+    }
+
+
 def sync_task_to_profile(task_id: int, plan_id: int | None = None) -> dict:
     """任务完成事实同步学生画像（D5）：确认式确定性增量更新，无 LLM。
 
     - 只有真正新增技能时才存档旧画像（避免技能已存在时产生重复历史）
     - 专业技能追加"技能名：计划确认掌握"——依据=任务验收记录
     - 完整度确定性重算（compute_completeness 纯函数）；五维/竞争力不自动改
+    - 画像新增技能后自动重算当前计划岗位匹配并落库，便于直接查看能力变化
     - 口径：同步不可逆（事实已发生），取消勾选不回滚画像
     - plan_id 非空时校验任务确实属于该计划（API 路径防跨计划越权）
     """
     conn = get_conn()
     student_id = 0
+    plan_job_code = ""
     try:
         ensure_learning_tables(conn)
         sql = (
             "SELECT t.id, t.事项, t.skill_tags, t.status, t.synced_at, p.student_id, p.id AS plan_id,"
-            " p.title AS plan_title, p.status AS plan_status"
+            " p.title AS plan_title, p.status AS plan_status, p.job_code AS plan_job_code"
             " FROM learning_tasks t JOIN learning_plans p ON p.id = t.plan_id"
             " WHERE t.id = ?"
         )
@@ -783,6 +810,7 @@ def sync_task_to_profile(task_id: int, plan_id: int | None = None) -> dict:
         if not tags:
             raise ValueError("该任务未映射技能，无需同步画像")
         student_id = int(trow["student_id"])
+        plan_job_code = str(trow["plan_job_code"] or "")
         srow = conn.execute(
             "SELECT name, profile_json, completeness, competitiveness FROM students WHERE id = ?",
             (student_id,),
@@ -844,11 +872,34 @@ def sync_task_to_profile(task_id: int, plan_id: int | None = None) -> dict:
         conn.commit()
     finally:
         conn.close()
+    base_tip = "画像已更新" if added else "画像中已包含这些技能，未重复写入"
+    match_info = None
+    match_updated = False
+    match_error = ""
+    if added and plan_job_code:
+        try:
+            match_info = _refresh_match_after_sync(student_id, plan_job_code)
+            match_updated = True
+        except Exception as exc:  # noqa: BLE001 匹配刷新失败不阻断画像同步
+            match_error = str(exc)[:160]
+    if match_updated and match_info:
+        prev = match_info.get("previous_total")
+        delta = f"{prev} → {match_info.get('总分')}" if prev is not None else f"{match_info.get('总分')}"
+        tip = f"{base_tip}；当前岗位匹配已更新：{delta}（{match_info.get('匹配等级', '')}）"
+    elif match_error:
+        tip = f"{base_tip}；当前岗位匹配更新失败，可稍后重新匹配"
+    elif added and not plan_job_code:
+        tip = f"{base_tip}；当前计划未关联岗位，未更新匹配结果"
+    else:
+        tip = base_tip
     return {
         "student_id": student_id,
         "synced_skills": added,
         "skipped_existing": [sk for sk in json.loads(trow["skill_tags"] or "[]") if sk not in added],
-        "提示": "画像已更新，下次匹配将反映新技能" if added else "画像中已包含这些技能，未重复写入",
+        "match_updated": match_updated,
+        "match": match_info,
+        "match_error": match_error,
+        "提示": tip,
     }
 
 

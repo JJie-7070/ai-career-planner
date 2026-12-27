@@ -549,9 +549,9 @@ def _replace_marker(doc: Document, token: str, items: list[tuple[str, str]]) -> 
                 run._r.insert(0, copy.deepcopy(base_rpr))
             if kind == "heading":
                 run.bold = True
-                run.font.size = Pt(11.5)
+                run.font.size = Pt(11)
             elif kind == "meta":
-                run.font.size = Pt(9.5)
+                run.font.size = Pt(9)
                 run.font.color.rgb = RGBColor(0x66, 0x6B, 0x73)
         parent.remove(para._p)
         return

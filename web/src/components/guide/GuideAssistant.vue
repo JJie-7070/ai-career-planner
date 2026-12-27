@@ -1,10 +1,21 @@
 <template>
+  <Teleport to="body">
+    <transition name="guide-fade">
+      <div
+        v-if="enabled && !guideSuppressed && spotlight"
+        class="guide-backdrop"
+        aria-hidden="true"
+        @click="dismissSpotlight"
+      ></div>
+    </transition>
+  </Teleport>
   <div
     v-if="enabled && !guideSuppressed"
     class="guide-root"
     :class="{
       expanded,
       dragging,
+      spotlight,
       'bubble-below': bubbleBelow,
       'bubble-align-right': bubbleAlignRight,
     }"
@@ -100,6 +111,8 @@ const runNoticeAction = () => {
   router.push(to)
 }
 const expanded = ref(false)
+// 首次进入页面时聚焦引导：页面模糊变暗，助手气泡与浮球保持高亮
+const spotlight = ref(false)
 const dragging = ref(false)
 const pos = ref({ x: 0, y: 0 })
 const viewport = ref({ w: 1280, h: 800 })
@@ -197,8 +210,13 @@ const expand = () => {
 
 const collapse = () => {
   expanded.value = false
+  spotlight.value = false
   clearTimer()
   timerRemaining = AUTO_COLLAPSE_MS
+}
+
+const dismissSpotlight = () => {
+  collapse()
 }
 
 const pauseTimer = () => {
@@ -221,6 +239,7 @@ const tryAutoPrompt = (routeName) => {
   if (!enabled.value || !content?.autoExpand) return
   if (hasAutoPrompted(routeName)) return
   markAutoPrompted(routeName)
+  spotlight.value = true
   nextTick(() => expand())
 }
 
@@ -329,12 +348,34 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.guide-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1400;
+  background: rgba(15, 23, 42, 0.34);
+  backdrop-filter: blur(3px) saturate(0.9);
+  -webkit-backdrop-filter: blur(3px) saturate(0.9);
+}
 .guide-root {
   position: fixed;
   z-index: 1500;
   width: 46px;
   height: 46px;
   pointer-events: none;
+}
+.guide-root.spotlight .guide-bubble {
+  border-color: #1f2329;
+  box-shadow:
+    0 0 0 3px rgba(255, 255, 255, 0.95),
+    0 0 0 6px rgba(31, 35, 41, 0.2),
+    0 18px 48px rgba(16, 24, 40, 0.28);
+}
+.guide-root.spotlight .guide-launcher {
+  border-color: #1f2329;
+  box-shadow:
+    0 0 0 3px rgba(255, 255, 255, 0.95),
+    0 0 0 6px rgba(31, 35, 41, 0.2),
+    0 10px 26px rgba(16, 24, 40, 0.26);
 }
 .guide-launcher {
   pointer-events: auto;
@@ -403,7 +444,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 .guide-title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: #1f2329;
   flex: 1;
@@ -431,7 +472,7 @@ onBeforeUnmount(() => {
 .guide-tips li {
   position: relative;
   padding-left: 12px;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.7;
   color: #4e5969;
   margin-bottom: 4px;
@@ -448,7 +489,7 @@ onBeforeUnmount(() => {
 }
 .guide-notice-msg {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.7;
   color: #7a4a00;
   font-weight: 500;
@@ -460,7 +501,7 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   background: #1f2329;
   color: #fff;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.5;
   cursor: pointer;
   transition: background 0.12s ease;

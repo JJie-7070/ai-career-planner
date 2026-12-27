@@ -49,19 +49,30 @@
 body {
   color: var(--warm-text);
   font-family: var(--el-font-family);
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: 15px;
+  line-height: 1.7;
   -webkit-font-smoothing: antialiased;
 }
 
-/* ---------------- 标题层级（页面标题 18 / 小节标题 15） ---------------- */
+/* 统一放大 Element Plus 基础控件字号，减轻长时间阅读疲劳 */
+.el-button { font-size: 14px; }
+.el-input__inner,
+.el-textarea__inner,
+.el-select__placeholder,
+.el-select__selected-item { font-size: 14px; }
+.el-form-item__label { font-size: 14px; }
+.el-dialog__title,
+.el-message-box__title { font-size: 17px; }
+.el-message-box__message { font-size: 15px; line-height: 1.7; }
+
+/* ---------------- 标题层级（页面标题 20 / 小节标题 16） ---------------- */
 .card-title {
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 600;
   line-height: 1.4;
 }
 .sec-title {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.5;
 }
@@ -84,7 +95,9 @@ body {
   background: #ffffff;
   border-radius: 10px;
   box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
-  padding: 4px 20px 16px;
+  padding: 8px 24px 20px;
+  font-size: 15px;
+  line-height: 1.7;
 }
 .page-sheet .el-card {
   background: transparent;
@@ -104,9 +117,10 @@ body {
   border-radius: 10px;
   overflow: hidden;
   font-variant-numeric: tabular-nums;
+  font-size: 14px;
 }
 .el-table--small {
-  font-size: 13px;
+  font-size: 13.5px;
 }
 .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
   background: #fafbfc;
@@ -168,7 +182,7 @@ body {
 
 /* ---------------- 标签：EP 默认浅底，仅统一最小字号 ---------------- */
 .el-tag {
-  font-size: 13px;
+  font-size: 13.5px;
 }
 .el-check-tag {
   border-radius: 6px;

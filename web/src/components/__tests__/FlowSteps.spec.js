@@ -4,7 +4,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 const { pushMock, warningMock, routeState, progressMock } = vi.hoisted(() => ({
   pushMock: vi.fn(),
   warningMock: vi.fn(),
-  routeState: { name: 'student' },
+  routeState: { name: 'student', query: {} },
   progressMock: vi.fn(),
 }))
 
@@ -58,6 +58,7 @@ describe('FlowSteps 核心链路步骤条（3 节点）', () => {
     pushMock.mockReset()
     warningMock.mockReset()
     routeState.name = 'student'
+    routeState.query = {}
   })
 
   it('仅渲染我的画像/人岗匹配/生涯报告三个核心节点', async () => {
@@ -80,16 +81,18 @@ describe('FlowSteps 核心链路步骤条（3 节点）', () => {
     expect(warningMock).toHaveBeenCalledWith(expect.stringContaining('人岗匹配'))
     expect(pushMock).not.toHaveBeenCalled()
 
-    routeState.name = 'reports'
+    routeState.name = 'match'
     const { wrapper: direct } = await mountSteps({ student_id: 6, has_profile: true })
-    expect(statuses(direct)).toEqual(['success', 'wait', 'process'])
+    // 统一生涯报告页：未生成报告时高亮“人岗匹配”节点，报告节点等待
+    expect(statuses(direct)).toEqual(['success', 'process', 'wait'])
   })
 
   it('状态由后端事实驱动，不依赖 sessionStorage 流程状态', async () => {
     routeState.name = 'match'
     const { wrapper } = await mountSteps({ student_id: 6, has_profile: true, has_match: true, has_report: true })
     expect(statuses(wrapper)).toEqual(['success', 'success', 'success'])
+    routeState.name = 'student'
     await wrapper.findAll('.step')[2].trigger('click')
-    expect(pushMock).toHaveBeenCalledWith('/reports')
+    expect(pushMock).toHaveBeenCalledWith('/match')
   })
 })

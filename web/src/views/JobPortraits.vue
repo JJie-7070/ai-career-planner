@@ -163,10 +163,10 @@ onMounted(async () => {
 
 <style scoped>
 .filters { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
-.total-tip { font-size: 13px; color: var(--warm-text-muted); margin-left: auto; }
+.total-tip { font-size: 14px; color: var(--warm-text-muted); margin-left: auto; }
 .view-toggle { flex-shrink: 0; }
 .industry-chips { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
-.chips-label { font-size: 13px; color: var(--warm-text-muted); }
+.chips-label { font-size: 14px; color: var(--warm-text-muted); }
 .pager { margin-top: 14px; justify-content: flex-end; }
 
 /* 卡片视图 */
@@ -195,7 +195,7 @@ onMounted(async () => {
 }
 .job-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .job-name { font-weight: 600; color: var(--warm-text); font-size: 15px; }
-.job-company { margin-top: 4px; font-size: 13px; color: var(--warm-text-muted); }
+.job-company { margin-top: 4px; font-size: 14px; color: var(--warm-text-muted); }
 .job-salary { margin-top: 8px; font-size: 17px; font-weight: 700; color: var(--warm-accent); }
 .job-meta { margin-top: 10px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .job-meta .el-tag {
@@ -207,6 +207,6 @@ onMounted(async () => {
   line-height: 18px;
   padding: 2px 8px;
 }
-.job-addr { font-size: 13px; color: var(--warm-text-muted); }
+.job-addr { font-size: 14px; color: var(--warm-text-muted); }
 .cards-empty { grid-column: 1 / -1; }
 </style>

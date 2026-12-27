@@ -144,7 +144,14 @@
 
             <h4 class="sec-title">专业技能</h4>
             <div class="tags">
-              <el-tag v-for="s in profile.专业技能" :key="s" type="primary" effect="plain" :title="s">
+              <el-tag
+                v-for="s in profile.专业技能"
+                :key="s"
+                :type="isPlanSkill(s) ? 'success' : 'primary'"
+                effect="plain"
+                :class="{ 'plan-skill-tag': isPlanSkill(s) }"
+                :title="isPlanSkill(s) ? `${s}（通过成长计划加入）` : s"
+              >
                 {{ s.length > 24 ? s.slice(0, 24) + '…' : s }}
               </el-tag>
               <el-empty v-if="!profile.专业技能?.length" description="无" :image-size="40" />
@@ -381,6 +388,7 @@ const form = reactive({
 })
 
 const profile = computed(() => result.value?.profile || {})
+const isPlanSkill = (s) => String(s || '').includes('计划确认掌握')
 
 // 五维强度雷达（强/中/弱 → 示意分值）
 const levelScore = { 强: 90, 中: 60, 弱: 30 }
@@ -704,18 +712,23 @@ const viewStudentProfile = async (id, resetFlow = true) => {
 .lookup { display: flex; gap: 8px; }
 .list-editor { width: 100%; }
 .list-row { display: flex; gap: 8px; margin-bottom: 8px; }
-.upload-tip { margin-top: 8px; font-size: 12px; color: var(--warm-text-muted); }
-.form-tip { margin: 0 0 12px; font-size: 13px; color: var(--warm-text-muted); }
+.upload-tip { margin-top: 8px; font-size: 13px; color: var(--warm-text-muted); }
+.form-tip { margin: 0 0 12px; font-size: 14px; color: var(--warm-text-muted); }
 .sec-title { margin: 16px 0 8px; color: var(--warm-text); font-weight: 600; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.plan-skill-tag {
+  border-color: #67c23a;
+  color: #3f9d5c;
+  background: #ffffff;
+}
 .plain-list { padding-left: 20px; color: var(--warm-text-secondary); line-height: 1.8; }
 .score-box { display: flex; justify-content: space-around; padding: 8px 0; }
 .score-item { text-align: center; }
-.score-label { margin-bottom: 8px; color: var(--warm-text-secondary); font-size: 14px; }
+.score-label { margin-bottom: 8px; color: var(--warm-text-secondary); font-size: 15px; }
 .reason-alert { margin-top: 12px; white-space: pre-wrap; }
 .dims { display: flex; gap: 24px; flex-wrap: wrap; padding: 4px 0 12px; align-items: center; justify-content: center; height: 100%; }
 .dim-item { text-align: center; }
-.dim-name { margin-bottom: 6px; color: var(--warm-text-secondary); font-size: 14px; }
+.dim-name { margin-bottom: 6px; color: var(--warm-text-secondary); font-size: 15px; }
 .dim-row { margin-bottom: 8px; }
 .dim-collapse { margin-top: 8px; }
 .evidence-row { color: var(--warm-text-secondary); line-height: 1.8; }
