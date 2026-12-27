@@ -54,9 +54,6 @@
             {{ jobCodes.length > 1 ? '多岗位对比' : '开始匹配' }}
           </el-button>
         </el-form-item>
-        <el-form-item>
-          <el-button plain :loading="exportingHistory" @click="exportHistory">导出匹配历史</el-button>
-        </el-form-item>
       </el-form>
       <div class="compare-tip" v-if="jobCodes.length > 1">
         已选 {{ jobCodes.length }} 个岗位，将用同一套看重程度对比
@@ -130,7 +127,7 @@
           </el-table-column>
           <el-table-column label="操作" width="130" align="center">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="goReportFor(row)">生成报告</el-button>
+              <el-button link type="primary" size="small" @click="goReportFor(row)">生成生涯规划</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -174,14 +171,8 @@
                 </div>
               </div>
               <el-tag :type="levelTag(result.匹配等级)" size="large">{{ result.匹配等级 }}</el-tag>
-              <el-tag :type="result.岗位画像已校准 ? 'success' : 'info'">
-                {{ result.岗位画像已校准 ? '岗位画像已人工核对' : '岗位画像为系统生成' }}
-              </el-tag>
               <el-button :icon="'Edit'" @click="goResumeOptimize">
                 简历优化
-              </el-button>
-              <el-button type="primary" :icon="'Document'" @click="goReport">
-                生成生涯报告
               </el-button>
             </div>
           </div>
@@ -359,7 +350,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { exportMatchHistory, getWeights, listPortraits, listStudents, runMatch, compareMatch, pollTask, getPortrait, getStudent, getMatchHistory, getMatchHistoryById, getJobPaths } from '../api'
+import { getWeights, listPortraits, listStudents, runMatch, compareMatch, pollTask, getPortrait, getStudent, getMatchHistory, getMatchHistoryById, getJobPaths } from '../api'
 import RadarChart from '../components/RadarChart.vue'
 import Reports from './Reports.vue'
 import { flow, setFlow, clearFlow } from '../composables/useFlow'
@@ -383,29 +374,8 @@ const jobCodes = ref([])
 const jobOptions = ref([])
 const jobSearching = ref(false)
 const matching = ref(false)
-const exportingHistory = ref(false)
 const advancedOpen = ref([])
 const result = ref(null)
-
-// 匹配历史批量导出 CSV（P2-3）：页面内 blob 下载，不新开标签页
-const exportHistory = async () => {
-  if (exportingHistory.value) return
-  exportingHistory.value = true
-  try {
-    const blob = await exportMatchHistory(studentId.value)
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `匹配历史_学生${studentId.value}.csv`
-    a.click()
-    URL.revokeObjectURL(url)
-    ElMessage.success('已导出匹配历史')
-  } catch {
-    // 请求拦截器已提示错误
-  } finally {
-    exportingHistory.value = false
-  }
-}
 
 // 多岗位对比状态（一期B）
 const presets = ref({})
@@ -577,7 +547,19 @@ const onReportContext = (ctx) => {
   })
 }
 
+const autoGeneratePlan = async ({ sid, jobCode, jobName }) => {
+  await nextTick()
+  document.getElementById('report-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  await reportsRef.value?.generateForMatch?.({
+    studentId: sid,
+    jobCode,
+    matchResultId: matchResultId.value,
+    jobName,
+  })
+}
+
 const doMatch = async () => {
+  if (matching.value || comparing.value) return
   if (!studentId.value || !jobCodes.value.length) {
     ElMessage.warning('请先生成画像并选择目标岗位（可多选对比）')
     return
@@ -585,15 +567,13 @@ const doMatch = async () => {
   const sum = sumPct.value || 1
   const weights = Object.fromEntries(weightDims.map((d) => [d, weightsPct[d] / sum]))
   if (jobCodes.value.length === 1) {
-    // 单岗位：保持 single 口径走原接口
+    // 单岗位：匹配结果返回后自动生成对应的生涯规划，合并到同一详情中展示
     matching.value = true
     try {
       result.value = await runMatch({ student_id: studentId.value, job_code: jobCodes.value[0], weights })
       matchResultId.value = Number(result.value.match_result_id || 0)
-      // 新匹配结果展示在顶部；下方报告切回生成入口，避免旧报告详情与最新匹配结果重复
       reportDetailOpen.value = false
       reportsRef.value?.showGenerateEntry()
-      // 写入流程状态，供报告预填与前置校验
       setFlow({
         student_id: studentId.value,
         job_code: jobCodes.value[0],
@@ -602,6 +582,11 @@ const doMatch = async () => {
         report_done: false,
       })
       setCurrentStudent(studentId.value)
+      await autoGeneratePlan({
+        sid: studentId.value,
+        jobCode: jobCodes.value[0],
+        jobName: result.value.职位名称 || '',
+      })
     } finally {
       matching.value = false
     }
@@ -674,7 +659,7 @@ const applyPreset = (name) => {
   onWeightChange()
 }
 
-const goReportFor = (row) => {
+const goReportFor = async (row) => {
   const item = compareItems.value.find((x) => x.job_code === row.job_code)
   if (item?.result) {
     result.value = item.result
@@ -682,6 +667,7 @@ const goReportFor = (row) => {
     jobCodes.value = [row.job_code]
   }
   reportDetailOpen.value = false
+  reportsRef.value?.showGenerateEntry()
   setFlow({
     student_id: studentId.value,
     job_code: row.job_code,
@@ -690,14 +676,10 @@ const goReportFor = (row) => {
     report_done: false,
   })
   setCurrentStudent(studentId.value)
-  nextTick(() => {
-    document.getElementById('report-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  })
-}
-
-const goReport = () => {
-  nextTick(() => {
-    document.getElementById('report-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  await autoGeneratePlan({
+    sid: studentId.value,
+    jobCode: row.job_code,
+    jobName: row.职位名称,
   })
 }
 

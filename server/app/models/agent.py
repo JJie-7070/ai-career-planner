@@ -138,6 +138,12 @@ class ProfileTextArgs(StudentRef):
     text: str = Field(min_length=1, max_length=1500, description="用户补充的真实经历、技能或信息")
 
 
+class ProfileSkillRemoveArgs(StudentRef):
+    """从画像移除指定技能（写操作，需确认）。"""
+
+    skill: str = Field(min_length=1, max_length=80, description="要移除的技能名，如 BI")
+
+
 class PlanCreateArgs(StudentRef):
     """生成成长计划（写操作，需确认；异步 LLM 任务）。"""
 

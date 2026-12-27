@@ -7,8 +7,8 @@
     @dragleave.prevent="onDragLeave"
     @drop.prevent="onDropFile"
   >
-    <!-- 对话标题：默认取首条用户消息，支持自定义重命名 -->
-    <header class="ap-head">
+    <!-- 对话标题：默认取首条用户消息，支持自定义重命名；工作台嵌入时由外层标题栏展示 -->
+    <header v-if="!hideHeader" class="ap-head">
       <div class="ap-head-inner">
         <template v-if="!editingTitle">
           <span class="ap-title" :title="sessionTitle || '新对话'">{{ sessionTitle || '新对话' }}</span>
@@ -197,6 +197,7 @@ import AgentMessage from './AgentMessage.vue'
 import { stripStreamTail, toolLabel } from './agentFormat'
 import {
   activeSessionId,
+  activeSessionTitle,
   sessionAction,
   setActiveSession,
   touchSessions,
@@ -204,6 +205,7 @@ import {
 
 const props = defineProps({
   studentId: { type: Number, default: null },
+  hideHeader: { type: Boolean, default: false },
 })
 const emit = defineEmits(['refresh', 'pick-job', 'student-bound'])
 const router = useRouter()
@@ -223,8 +225,8 @@ const loadedSessionId = ref(null)
 // 进行中 SSE 的中断控制器；AbortError 静默处理（主动切换），不当作故障
 let abortCtrl = null
 const flowEl = ref(null)
-// 当前对话标题：新建会话为空（显示新对话），首条消息后由后端回传默认标题或自定义标题
-const sessionTitle = ref('')
+// 当前对话标题：全局共享，工作台顶部标题栏与面板共用；新建会话为空（显示新对话）
+const sessionTitle = activeSessionTitle
 const editingTitle = ref(false)
 const titleDraft = ref('')
 const titleSaving = ref(false)

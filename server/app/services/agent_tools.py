@@ -28,6 +28,7 @@ from server.app.models.agent import (
     PlanRegenerateArgs,
     PlanTaskUpdateArgs,
     ProfileStatusArgs,
+    ProfileSkillRemoveArgs,
     ProfileTextArgs,
     RefreshMatrixArgs,
     ReportCreateArgs,
@@ -44,6 +45,7 @@ from server.app.services.learning_plan import (
     get_plan,
     last_profile_updated,
     list_plans,
+    remove_profile_skill,
     sync_task_to_profile,
     update_task_fields,
     update_task_status,
@@ -548,9 +550,51 @@ def h_match_detail(args: MatchDetailArgs, ctx: AgentContext, emit) -> dict:
 # ---------- 执行工具 ----------
 
 
+def _match_and_plan_chain(student_id: int, job: dict, progress) -> dict:
+    """Agent 组合任务：人岗匹配落库 + 自动生成并保存对应生涯规划。"""
+    job_code = job["职位编码"]
+    progress(5, "执行人岗匹配")
+    result = run_match(student_id, job_code, None)
+    conn = get_conn()
+    try:
+        record_id = save_match_result(conn, student_id, job_code, "single", result)
+    finally:
+        conn.close()
+    progress(20, "匹配完成，开始生成生涯规划")
+    report = generate_report(
+        student_id,
+        job_code,
+        None,
+        progress=lambda p, s="": progress(20 + int((p or 0) * 0.75), s),
+        match_result_id=record_id,
+    )
+    progress(95, "检查完整性并保存")
+    completeness = check_completeness(report)
+    report_id = save_report(
+        student_id, job_code, report, completeness, match_result_id=record_id
+    )
+    return {
+        "student_id": student_id,
+        "job_code": job_code,
+        "job_name": job.get("职位名称", ""),
+        "company": job.get("公司全称", ""),
+        "job_brief": _job_profile_brief(job_code),
+        "match_result_id": record_id,
+        "result": result,
+        "report_id": report_id,
+        "report_title": getattr(report, "标题", "") or "",
+        "complete": bool(completeness.get("complete", True)),
+    }
+
+
 @register_tool(
-    "run_match", "为学生与指定岗位发起一次完整人岗匹配（含证据链）", MatchRunArgs,
-    card_type="match", display="silent",
+    "run_match",
+    "为学生与指定岗位执行人岗匹配，并自动生成匹配结果与生涯规划（耗时约 1 分钟）",
+    MatchRunArgs,
+    requires_confirm=True,
+    async_task=True,
+    card_type="match",
+    display="card",
 )
 def h_run_match(args: MatchRunArgs, ctx: AgentContext, emit) -> dict:
     sid = _resolve_student(args, ctx)
@@ -558,26 +602,12 @@ def h_run_match(args: MatchRunArgs, ctx: AgentContext, emit) -> dict:
     ambiguous = _maybe_ambiguous(job)
     if ambiguous:
         return ambiguous
-    result = run_match(sid, job["职位编码"], None)
-    conn = get_conn()
-    try:
-        record_id = save_match_result(conn, sid, job["职位编码"], "single", result)
-    finally:
-        conn.close()
-    return {
-        "status": "done",
-        "match_result_id": record_id,
-        "岗位": job["职位名称"],
-        "公司": job.get("公司全称", ""),
-        "总分": _num(result["总分"]),
-        "匹配等级": result["匹配等级"],
-        "维度得分": {d["维度"]: _num(d["得分"]) for d in result["dimensions"]},
-        "命中技能": result["技能匹配"]["matched_skills"],
-        "缺失技能": result["技能匹配"]["missing_skills"][:8],
-        "岗位画像摘要": _job_profile_brief(job["职位编码"]),
-        "详情路由": f"/match?match_id={record_id}&student_id={sid}&job_code={job['职位编码']}",
-        "依据": "本次匹配结果",
-    }
+    task_id = submit_task_detached(
+        "match_and_plan",
+        {"student_id": sid, "job_code": job["职位编码"]},
+        lambda progress: _match_and_plan_chain(sid, job, progress),
+    )
+    return {"status": "started", "task_id": task_id, "岗位": job["职位名称"]}
 
 
 def _report_chain(student_id: int, job_code: str, progress) -> dict:
@@ -598,7 +628,7 @@ def _report_chain(student_id: int, job_code: str, progress) -> dict:
 
 @register_tool(
     "create_report",
-    "为学生与指定岗位生成生涯报告（写操作，需用户确认；耗时约 1 分钟）",
+    "为学生与指定岗位单独生成或重新生成生涯报告与生涯规划（写操作，需用户确认；耗时约 1 分钟）",
     ReportCreateArgs,
     requires_confirm=True,
     async_task=True,
@@ -867,6 +897,31 @@ def h_update_profile_text(args: ProfileTextArgs, ctx: AgentContext, emit) -> dic
     extra = {
         k: res.get(k)
         for k in ("提示", "新增", "更新字段", "完整度", "竞争力", "详情路由")
+        if res.get(k) is not None
+    }
+    return _profile_card(sid, action, extra)
+
+
+@register_tool(
+    "remove_profile_skill",
+    "从学生画像中移除指定技能（写操作，需用户确认；仅移除该技能及计划同步依据，关联任务恢复可重新记入，不调用 AI）",
+    ProfileSkillRemoveArgs,
+    requires_confirm=True,
+    card_type="profile",
+)
+def h_remove_profile_skill(args: ProfileSkillRemoveArgs, ctx: AgentContext, emit) -> dict:
+    sid = _resolve_student(args, ctx)
+    try:
+        res = remove_profile_skill(sid, args.skill)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    except Exception:  # noqa: BLE001 底层异常不直出给模型/用户，仅记录日志
+        logger.exception("画像技能移除失败 student_id=%s", sid)
+        raise ToolError("移除技能失败，请稍后重试") from None
+    action = f"移除技能：{res.get('removed_skill', '')}".rstrip("：")
+    extra = {
+        k: res.get(k)
+        for k in ("提示", "removed_skill", "unsynced_tasks", "match_updated", "match", "match_error")
         if res.get(k) is not None
     }
     return _profile_card(sid, action, extra)

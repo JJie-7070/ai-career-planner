@@ -89,7 +89,7 @@ class TestLearningResourcesFix:
     def test_react_frontend_not_hit_by_mcp(self):
         hits = find_resources("学习 React 组件与状态管理", ["React"])
         urls = [h["链接"] for h in hits]
-        assert any("react.dev" in u for u in urls)
+        assert any("react.dev" in u for u in urls)  # 官方中文文档 zh-hans.react.dev
         assert not any("modelcontextprotocol" in u for u in urls)
 
 

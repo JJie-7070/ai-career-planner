@@ -317,6 +317,21 @@
         @go-plan="goPlan"
       />
     </el-card>
+
+    <el-dialog v-model="planChoiceVisible" title="加入成长计划" width="480px">
+      <div v-if="planChoiceTarget" class="plan-choice">
+        <p>当前岗位已有一份当前成长计划：<b>{{ planChoiceTarget.title }}</b></p>
+        <p>本场面试薄弱技能：{{ planChoiceWeakText }}</p>
+        <p class="plan-choice-hint">
+          「追加到当前计划」只新增面试薄弱项任务，保留现有进度；「重新生成整份计划」会把当前计划转为旧计划。
+        </p>
+      </div>
+      <template #footer>
+        <el-button @click="planChoiceVisible = false">取消</el-button>
+        <el-button :loading="planLoading" @click="regenerateFromChoice">重新生成整份计划</el-button>
+        <el-button type="primary" :loading="planLoading" @click="appendFromChoice">追加到当前计划</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -325,6 +340,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  appendInterviewTasks,
   createInterviewSession,
   createPlan as createPlanApi,
   deleteInterviewSession,
@@ -374,6 +390,9 @@ const submitting = ref(false)
 const finishing = ref(false)
 const exporting = ref(false)
 const planLoading = ref(false)
+const planChoiceVisible = ref(false)
+const planChoiceTarget = ref(null)
+const planChoiceWeakText = ref('')
 const autoplay = ref(false)
 const errorMsg = ref('')
 const evalStage = ref('')
@@ -830,34 +849,38 @@ const downloadReport = async () => {
   }
 }
 
-const addToPlan = async () => {
-  if (!session.value) return
-  const ev = session.value.evaluation || {}
-  const weak = ev.weak_skills || []
-  const weakText = weak.length ? weak.join('、') : '（本次未识别到标准薄弱技能）'
-  try {
-    await ElMessageBox.confirm(
-      `将把本次薄弱技能带入学习计划：${weakText}\n` +
-        '计划会综合你的报告行动计划、匹配短板与本次面试薄弱技能生成，每周可投入按默认 10 小时（生成后可在成长计划页调整）。确定生成？',
-      '加入成长计划',
-      { type: 'info', confirmButtonText: '确认生成', cancelButtonText: '取消' }
-    )
-  } catch {
-    return
-  }
-  let activePlan = null
+const _activePlanForCurrentJob = async () => {
   try {
     const data = await listPlans(studentId.value)
-    activePlan = (data.items || []).find(
-      (p) => p.status === 'active' && String(p.job_code || '') === String(session.value.job_code || '')
-    )
+    return (data.items || []).find(
+      (p) => p.status === 'active' && String(p.job_code || '') === String(session.value?.job_code || '')
+    ) || null
   } catch {
-    activePlan = null
+    return null
   }
-  if (activePlan) {
+}
+
+const _finishPlanAction = (planId, message) => {
+  ElMessage.success(message)
+  planChoiceVisible.value = false
+  router.push({
+    path: '/plan',
+    query: {
+      student_id: studentId.value,
+      ...(session.value?.job_code ? { job_code: session.value.job_code } : {}),
+      ...(planId ? { plan_id: planId } : {}),
+      ...(session.value?.session_id ? { interview_session_id: session.value.session_id } : {}),
+    },
+  })
+}
+
+const _regeneratePlan = async (askReplace = true) => {
+  if (!session.value) return
+  const weak = (session.value.evaluation || {}).weak_skills || []
+  if (askReplace) {
     try {
       await ElMessageBox.confirm(
-        '该岗位已有一份当前成长计划。继续生成会把现有计划转为旧计划（只读，可查看），是否继续？',
+        '继续生成会把当前岗位的现有计划转为旧计划（只读，可查看），是否继续？',
         '替换当前计划',
         { type: 'warning', confirmButtonText: '继续生成', cancelButtonText: '取消' }
       )
@@ -867,16 +890,16 @@ const addToPlan = async () => {
   }
   planLoading.value = true
   try {
-    await createPlanApi({
+    const created = await createPlanApi({
       student_id: studentId.value,
       job_code: session.value.job_code,
       weekly_hours: 10,
+      interview_session_id: session.value.session_id,
     })
-    ElMessage.success('成长计划已生成')
-    router.push({
-      path: '/plan',
-      query: { student_id: studentId.value, job_code: session.value.job_code, from_interview: 1 },
-    })
+    _finishPlanAction(
+      created?.id,
+      weak.length ? `已生成成长计划并纳入本次薄弱技能：${weak.join('、')}` : '成长计划已生成'
+    )
   } catch {
     /* 错误提示由请求拦截器统一弹出 */
   } finally {
@@ -884,10 +907,67 @@ const addToPlan = async () => {
   }
 }
 
+const appendFromChoice = async () => {
+  const plan = planChoiceTarget.value
+  if (!plan || !session.value || planLoading.value) return
+  planLoading.value = true
+  try {
+    const res = await appendInterviewTasks(plan.id, {
+      interview_session_id: session.value.session_id,
+    })
+    const added = res.added_skills || []
+    const skipped = res.skipped_skills || []
+    let msg = added.length ? `已追加面试任务：${added.join('、')}` : '本次薄弱技能已全部在计划中'
+    if (skipped.length) msg += `；已跳过：${skipped.join('、')}`
+    _finishPlanAction(res.plan?.id || plan.id, msg)
+  } catch {
+    /* 错误提示由请求拦截器统一弹出 */
+  } finally {
+    planLoading.value = false
+  }
+}
+
+const regenerateFromChoice = async () => {
+  if (planLoading.value) return
+  await _regeneratePlan(true)
+}
+
+const addToPlan = async () => {
+  if (!session.value) return
+  const ev = session.value.evaluation || {}
+  const weak = ev.weak_skills || []
+  if (!weak.length) {
+    ElMessage.warning('本次面试未识别到标准薄弱技能，暂无可加入计划的薄弱项')
+    return
+  }
+  const activePlan = await _activePlanForCurrentJob()
+  if (activePlan) {
+    planChoiceTarget.value = activePlan
+    planChoiceWeakText.value = weak.join('、')
+    planChoiceVisible.value = true
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将把本次薄弱技能带入学习计划：${weak.join('、')}\n` +
+        '计划会综合你的报告行动计划与本次面试薄弱技能生成，每周可投入按默认 10 小时（生成后可在成长计划页调整）。确定生成？',
+      '加入成长计划',
+      { type: 'info', confirmButtonText: '确认生成', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  await _regeneratePlan(false)
+}
+
 const goPlan = () => {
   router.push({
     path: '/plan',
-    query: { student_id: studentId.value, job_code: session.value?.job_code || undefined },
+    query: {
+      student_id: studentId.value,
+      ...(session.value?.job_code ? { job_code: session.value.job_code } : {}),
+      ...(session.value?.session_id ? { interview_session_id: session.value.session_id } : {}),
+    },
   })
 }
 
@@ -1085,6 +1165,8 @@ onBeforeUnmount(() => {
 .eval-summary { font-size: 14px; color: var(--warm-text-secondary); line-height: 1.8; margin-bottom: 8px; white-space: pre-wrap; }
 .eval-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .plan-hint { font-size: 13px; color: var(--warm-text-muted); line-height: 1.7; margin-top: 6px; }
+.plan-choice p { margin: 0 0 8px; font-size: 14px; line-height: 1.7; color: var(--warm-text); }
+.plan-choice-hint { color: var(--warm-text-muted); font-size: 13px; }
 .eval-warning { margin-bottom: 8px; }
 .dim-card { border: 1px solid var(--glass-border, #e5e7eb); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
 .dim-head { display: flex; align-items: center; gap: 10px; }

@@ -24,6 +24,19 @@ from server.app.services.match_store import get_latest_match, save_match_result
 
 MAX_SEEDS = 8  # 种子事项上限（控制 LLM 输入体积）
 MAX_TITLE_LEN = 26
+SOURCE_LABELS = {
+    "report": "报告行动计划",
+    "match": "匹配短板",
+    "interview": "面试薄弱项",
+    "explore": "探方向缺失技能",
+}
+SOURCE_LEGACY_LABELS = {
+    "report": "报告行动计划",
+    "match": "匹配短板",
+    "weak": "面试薄弱项",
+    "explore": "探方向缺失技能",
+    "": "综合生成",
+}
 
 
 class MilestoneTask(BaseModel):
@@ -171,22 +184,79 @@ def _seed_priority(seed: dict) -> int:
     return 2
 
 
-def _latest_report_plan(student_id: int) -> list[dict] | None:
-    """最新报告的行动计划快照：[{阶段, 事项}]。"""
+def _source_item(source_type: str, ref_id: int = 0, time: str = "", label: str = "") -> dict:
+    return {
+        "type": source_type,
+        "id": int(ref_id or 0),
+        "time": str(time or ""),
+        "label": label or SOURCE_LABELS.get(source_type, source_type),
+    }
+
+
+def _merge_sources(target: list[dict], *items: dict | None) -> None:
+    seen = {(str(s.get("type") or ""), int(s.get("id") or 0)) for s in target}
+    for item in items:
+        if not item:
+            continue
+        key = (str(item.get("type") or ""), int(item.get("id") or 0))
+        if key in seen:
+            continue
+        seen.add(key)
+        target.append(item)
+
+
+def _parse_sources(raw) -> list[dict]:
+    if isinstance(raw, list):
+        data = raw
+    else:
+        try:
+            data = json.loads(raw or "[]")
+        except (ValueError, TypeError):
+            data = []
+    if not isinstance(data, list):
+        return []
+    out = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        source_type = str(item.get("type") or "").strip()
+        if not source_type:
+            continue
+        out.append({
+            "type": source_type,
+            "id": int(item.get("id") or 0),
+            "time": str(item.get("time") or ""),
+            "label": str(item.get("label") or SOURCE_LABELS.get(source_type, source_type)),
+        })
+    return out
+
+
+def _latest_report_plan_bundle(
+    student_id: int, job_code: str | None = None
+) -> tuple[list[dict], dict | None]:
+    """最新报告的行动计划快照 + 报告来源元数据（按岗位过滤）。"""
     conn = get_conn()
     try:
-        row = conn.execute(
-            "SELECT content_json FROM reports WHERE student_id = ? ORDER BY id DESC LIMIT 1",
-            (student_id,),
-        ).fetchone()
+        if job_code:
+            row = conn.execute(
+                "SELECT id, job_code, created_at, content_json FROM reports"
+                " WHERE student_id = ? AND job_code = ? ORDER BY id DESC LIMIT 1",
+                (student_id, job_code),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT id, job_code, created_at, content_json FROM reports"
+                " WHERE student_id = ? ORDER BY id DESC LIMIT 1",
+                (student_id,),
+            ).fetchone()
     finally:
         conn.close()
     if row is None:
-        return None
+        return [], None
     try:
         content = json.loads(row["content_json"])
     except (ValueError, TypeError):
-        return None
+        return [], None
     stages = content.get("行动计划") or []
     seeds = []
     for stage in stages:
@@ -196,14 +266,23 @@ def _latest_report_plan(student_id: int) -> list[dict] | None:
                 "事项": act.get("事项", ""),
                 "依据": act.get("依据", ""),
             })
+    if not seeds:
+        return [], None
+    meta = _source_item("report", row["id"], row["created_at"] or "")
+    return seeds, meta
+
+
+def _latest_report_plan(student_id: int, job_code: str | None = None) -> list[dict] | None:
+    """最新报告的行动计划快照：[{阶段, 事项}]（兼容旧调用）。"""
+    seeds, _ = _latest_report_plan_bundle(student_id, job_code)
     return seeds or None
 
 
-def _match_gap_seeds(student_id: int, job_code: str) -> list[dict]:
-    """无报告时的播种源：最新匹配记录的缺失技能 + 四维短板。"""
+def _match_gap_seeds_bundle(student_id: int, job_code: str) -> tuple[list[dict], dict | None]:
+    """无报告时的播种源：最新匹配记录的缺失技能 + 四维短板（含来源元数据）。"""
     latest = get_latest_match(student_id, job_code)
     if latest is None:
-        return []
+        return [], None
     skill = latest["result"].get("技能匹配", {})
     seeds = [
         {"阶段": "短期", "事项": f"补齐缺失技能：{s}"}
@@ -212,13 +291,29 @@ def _match_gap_seeds(student_id: int, job_code: str) -> list[dict]:
     for d in latest["result"].get("dimensions") or []:
         if d.get("得分", 100) < 55:
             seeds.append({"阶段": "中期", "事项": f"提升{d['维度']}维度（当前 {d['得分']} 分）"})
-    return seeds[:MAX_SEEDS]
+    if not seeds:
+        return [], None
+    meta = _source_item("match", latest.get("id") or 0, latest.get("created_at") or "")
+    return seeds[:MAX_SEEDS], meta
 
 
-def _weak_seeds(weak_skills: list[str]) -> list[dict]:
+def _match_gap_seeds(student_id: int, job_code: str) -> list[dict]:
+    """无报告时的播种源：最新匹配记录的缺失技能 + 四维短板（兼容旧调用）。"""
+    seeds, _ = _match_gap_seeds_bundle(student_id, job_code)
+    return seeds
+
+
+def _weak_seeds(weak_skills: list[str], source_ref_id: int = 0) -> list[dict]:
     """面试演练薄弱技能（新：模拟面试评估 DB 持久化；旧：前端回填参数，措辞保持兼容）。"""
     return [
-        {"阶段": "短期", "事项": f"面试演练薄弱项：{s}（重新练习回答并对照参考要点）"}
+        {
+            "阶段": "短期",
+            "事项": f"面试演练薄弱项：{s}（重新练习回答并对照参考要点）",
+            "依据": "",
+            "source_type": "interview",
+            "source_ref_id": int(source_ref_id or 0),
+            "source_skill": str(s),
+        }
         for s in weak_skills[:MAX_SEEDS]
     ]
 
@@ -226,21 +321,53 @@ def _weak_seeds(weak_skills: list[str]) -> list[dict]:
 def _extra_skill_seeds(extra_skills: list[str]) -> list[dict]:
     """探方向缺失技能直接并入计划（确定性，不依赖 LLM 播种）。"""
     return [
-        {"阶段": "短期", "事项": f"补齐缺失技能：{s}"}
+        {
+            "阶段": "短期",
+            "事项": f"补齐缺失技能：{s}",
+            "依据": "",
+            "source_type": "explore",
+            "source_ref_id": 0,
+            "source_skill": "",
+        }
         for s in extra_skills[:MAX_SEEDS]
     ]
 
 
-def _latest_interview_weak_skills(student_id: int, job_code: str | None) -> tuple[list[str], str]:
-    """读取最近一次已完成模拟面试的薄弱技能（DB 持久化，不再依赖 sessionStorage）。"""
+def _latest_interview_weak_skills(
+    student_id: int, job_code: str | None
+) -> tuple[list[str], dict | None]:
+    """读取最近一次已完成模拟面试的薄弱技能与场次来源元数据。"""
     if not job_code:
-        return [], ""
+        return [], None
     try:
-        from server.app.services.interview import latest_weak_skills
+        from server.app.services.interview import latest_weak_skills_with_meta
 
-        return latest_weak_skills(student_id, job_code), ""
+        skills, meta = latest_weak_skills_with_meta(student_id, job_code)
+        if not meta:
+            return [], None
+        source = _source_item("interview", meta.get("id") or 0, meta.get("time") or "")
+        return skills, source
     except Exception:  # noqa: BLE001 面试模块尚未启用/表不存在
-        return [], ""
+        return [], None
+
+
+def _seed_for_llm(seed: dict) -> dict:
+    return {
+        "阶段": seed.get("阶段") or "短期",
+        "事项": seed.get("事项", ""),
+        "依据": seed.get("依据", ""),
+    }
+
+
+def _text_hits_skill(text: str, skill: str) -> bool:
+    """任务文本是否命中技能名；ASCII 技能按词边界匹配，避免 SQL 命中 MySQL。"""
+    raw = str(skill or "").strip().lower()
+    if not raw:
+        return False
+    content = str(text or "").lower()
+    if raw.isascii():
+        return re.search(rf"(?<![a-z0-9]){re.escape(raw)}(?![a-z0-9])", content) is not None
+    return raw in content
 
 
 def collect_seeds(
@@ -248,22 +375,81 @@ def collect_seeds(
     job_code: str | None,
     weak_skills: list[str] | None,
     extra_skills: list[str] | None = None,
+    interview_session_id: int | None = None,
 ) -> dict:
-    """播种源收集：报告行动计划 > 匹配短板，并补充薄弱技能与探方向缺失技能。"""
-    seeds = _latest_report_plan(student_id) or []
-    source = "report" if seeds else ""
-    if not seeds and job_code:
-        seeds = _match_gap_seeds(student_id, job_code)
-        source = "match" if seeds else source
-    if not weak_skills:
-        db_weak, _ = _latest_interview_weak_skills(student_id, job_code)
+    """播种源收集：报告行动计划 > 匹配短板，并补充薄弱技能与探方向缺失技能。
+
+    返回 seeds 同时保留来源元数据；sources 用于计划生成依据留痕。
+    """
+    seeds: list[dict] = []
+    sources: list[dict] = []
+    source_tags: list[str] = []
+    source = ""
+
+    report_seeds, report_meta = _latest_report_plan_bundle(student_id, job_code)
+    if report_seeds:
+        for item in report_seeds:
+            seeds.append({
+                **item,
+                "source_type": "report",
+                "source_ref_id": int(report_meta["id"]),
+                "source_skill": "",
+            })
+        _merge_sources(sources, report_meta)
+        source_tags.append("report")
+        source = "report"
+    elif job_code:
+        match_seeds, match_meta = _match_gap_seeds_bundle(student_id, job_code)
+        if match_seeds:
+            for item in match_seeds:
+                seeds.append({
+                    **item,
+                    "source_type": "match",
+                    "source_ref_id": int(match_meta["id"]),
+                    "source_skill": "",
+                })
+            _merge_sources(sources, match_meta)
+            source_tags.append("match")
+            source = "match"
+
+    interview_meta: dict | None = None
+    if interview_session_id:
+        try:
+            from server.app.services.interview import session_weak_skills
+
+            info = session_weak_skills(int(interview_session_id), int(student_id))
+        except Exception as exc:  # noqa: BLE001 面试归属/状态校验失败
+            raise ValueError(str(exc)) from exc
+        if job_code and info.get("job_code") and str(info["job_code"]) != str(job_code):
+            raise ValueError("面试岗位与目标岗位不一致，无法加入该岗位计划")
+        if not weak_skills:
+            weak_skills = info.get("weak_skills") or []
+        interview_meta = _source_item(
+            "interview",
+            info.get("session_id") or interview_session_id,
+            info.get("time") or "",
+        )
+    elif not weak_skills:
+        db_weak, interview_meta = _latest_interview_weak_skills(student_id, job_code)
         weak_skills = db_weak
+    elif weak_skills:
+        interview_meta = _source_item("interview", 0, "")
+
     if weak_skills:
-        seeds.extend(_weak_seeds(weak_skills))
+        ref_id = int(interview_meta["id"]) if interview_meta else 0
+        seeds.extend(_weak_seeds(weak_skills, ref_id))
+        _merge_sources(sources, interview_meta)
+        if "interview" not in source_tags:
+            source_tags.append("interview")
         source = source or "weak"
+
     if extra_skills:
         seeds.extend(_extra_skill_seeds(extra_skills))
+        _merge_sources(sources, _source_item("explore", 0, ""))
+        if "explore" not in source_tags:
+            source_tags.append("explore")
         source = source or "explore"
+
     seen: set[str] = set()
     deduped = []
     for s in seeds:
@@ -280,7 +466,12 @@ def collect_seeds(
     if main and len(optional) > 1:
         optional = optional[:1]
     # 面试薄弱项优先占位，避免被报告/匹配种子截断
-    return {"seeds": (weak_items + main + optional)[:MAX_SEEDS], "source": source}
+    return {
+        "seeds": (weak_items + main + optional)[:MAX_SEEDS],
+        "source": source,
+        "sources": sources,
+        "source_tags": source_tags,
+    }
 
 
 def _direction_doc_name(job_name: str) -> str:
@@ -359,12 +550,72 @@ def _refine(
     return draft
 
 
+def _profile_context(profile: dict) -> tuple[list[str], list[str]]:
+    """从画像提取已掌握技能与项目/实习经历，供 LLM 细化任务时参考。"""
+    from server.app.core.lexicon import get_matcher
+
+    profile_text = "；".join(
+        list(profile.get("专业技能") or [])
+        + list(profile.get("项目经历") or [])
+        + list(profile.get("实习经历") or [])
+    )
+    known_skills = get_matcher().scan(profile_text)[:25]
+    existing_experiences = [
+        str(x)[:80]
+        for x in (profile.get("项目经历") or [])[:5] + (profile.get("实习经历") or [])[:3]
+    ]
+    return known_skills, existing_experiences
+
+
+def _task_fields_from_draft(t, job_name: str, profile_json: str) -> dict:
+    """把 LLM 任务草稿转成入库字段（含技能标签）。"""
+    title = (getattr(t, "标题", "") or "").strip() or derive_task_title(t.事项)
+    acceptance_items = list(getattr(t, "验收项", []) or [])
+    if not acceptance_items:
+        acceptance_items = parse_acceptance_items(getattr(t, "验收标准", ""))
+    acceptance_text = (getattr(t, "验收标准", "") or "").strip() or "；".join(acceptance_items)
+    raw_cost = (getattr(t, "预计投入", "") or "").strip()
+    hours = float(getattr(t, "预计小时", 0) or 0) or _parse_hours(raw_cost)
+    weeks = float(getattr(t, "预计周数", 0) or 0) or _parse_weeks(raw_cost)
+    cost_text = raw_cost or _format_cost(hours, weeks)
+    resource_start = _sanitize_resource_start(getattr(t, "资源起点", ""), job_name)
+    tags = skill_tags_for_text(
+        profile_json, t.事项, title, "；".join(acceptance_items), resource_start
+    )
+    return {
+        "阶段": getattr(t, "阶段", "短期") or "短期",
+        "事项": t.事项,
+        "title": title,
+        "cost_text": cost_text,
+        "hours": hours,
+        "weeks": weeks,
+        "acceptance_text": acceptance_text,
+        "acceptance_items": acceptance_items,
+        "resource_start": resource_start,
+        "tags": tags,
+    }
+
+
+def _source_suffix(source_tags: list[str], legacy_source: str = "") -> str:
+    labels: list[str] = []
+    for tag in source_tags or []:
+        label = SOURCE_LABELS.get(tag)
+        if label and label not in labels:
+            labels.append(label)
+    if not labels:
+        label = SOURCE_LEGACY_LABELS.get(legacy_source or "", "")
+        if label:
+            labels.append(label)
+    return "、".join(labels) or "综合生成"
+
+
 def create_plan(
     student_id: int,
     job_code: str | None,
     weekly_hours: int,
     weak_skills: list[str] | None = None,
     extra_skills: list[str] | None = None,
+    interview_session_id: int | None = None,
 ) -> dict:
     """生成学习计划：播种 → LLM 细化 → 落库（含种子来源留痕）。"""
     conn = get_conn()
@@ -379,7 +630,9 @@ def create_plan(
     finally:
         conn.close()
 
-    bundle = collect_seeds(student_id, job_code, weak_skills, extra_skills)
+    bundle = collect_seeds(
+        student_id, job_code, weak_skills, extra_skills, interview_session_id
+    )
     if not bundle["seeds"]:
         raise ValueError("无可用播种源（无报告行动计划、无匹配短板、无薄弱技能/缺失技能），请先完成匹配或生成报告")
 
@@ -388,16 +641,9 @@ def create_plan(
         profile = json.loads(row["profile_json"] or "{}")
     except (ValueError, TypeError):
         profile = {}
-    from server.app.core.lexicon import get_matcher
-
-    profile_text = "；".join(
-        list(profile.get("专业技能") or []) + list(profile.get("项目经历") or []) + list(profile.get("实习经历") or [])
-    )
-    known_skills = get_matcher().scan(profile_text)[:25]
-    existing_experiences = [
-        str(x)[:80] for x in (profile.get("项目经历") or [])[:5] + (profile.get("实习经历") or [])[:3]
-    ]
-    draft = _refine(bundle["seeds"], weekly_hours, job_name, known_skills, existing_experiences)
+    known_skills, existing_experiences = _profile_context(profile)
+    llm_seeds = [_seed_for_llm(s) for s in bundle["seeds"]]
+    draft = _refine(llm_seeds, weekly_hours, job_name, known_skills, existing_experiences)
     conn = get_conn()
     try:
         ensure_learning_tables(conn)
@@ -411,49 +657,258 @@ def create_plan(
             (student_id, job_code or ""),
         )
         based_on = last_profile_updated(student_id)
+        sources_json = json.dumps(bundle.get("sources") or [], ensure_ascii=False)
         cur = conn.execute(
-            "INSERT INTO learning_plans (student_id, job_code, title, weekly_hours, based_on_profile_at)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (student_id, job_code or "", draft.标题, weekly_hours, based_on),
+            "INSERT INTO learning_plans (student_id, job_code, title, weekly_hours, based_on_profile_at, seed_sources)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (student_id, job_code or "", draft.标题, weekly_hours, based_on, sources_json),
         )
         plan_id = int(cur.lastrowid)
+        seed_list = bundle["seeds"]
+        primary_type = (bundle.get("source_tags") or [""])[0]
+        if primary_type == "weak":
+            primary_type = "interview"
         for i, t in enumerate(draft.任务):
-            title = (getattr(t, "标题", "") or "").strip() or derive_task_title(t.事项)
-            acceptance_items = list(getattr(t, "验收项", []) or [])
-            if not acceptance_items:
-                acceptance_items = parse_acceptance_items(getattr(t, "验收标准", ""))
-            acceptance_text = (getattr(t, "验收标准", "") or "").strip() or "；".join(acceptance_items)
-            raw_cost = (getattr(t, "预计投入", "") or "").strip()
-            hours = float(getattr(t, "预计小时", 0) or 0) or _parse_hours(raw_cost)
-            weeks = float(getattr(t, "预计周数", 0) or 0) or _parse_weeks(raw_cost)
-            cost_text = raw_cost or _format_cost(hours, weeks)
-            resource_start = _sanitize_resource_start(getattr(t, "资源起点", ""), job_name)
-            tags = skill_tags_for_text(
-                profile_json, t.事项, title, "；".join(acceptance_items), resource_start
-            )
+            fields = _task_fields_from_draft(t, job_name, profile_json)
+            seed = seed_list[i] if i < len(seed_list) else {}
+            source_type = str(seed.get("source_type") or primary_type or "")
+            if source_type == "weak":
+                source_type = "interview"
+            source_ref_id = int(seed.get("source_ref_id") or 0)
+            source_skill = str(seed.get("source_skill") or "")
             conn.execute(
                 "INSERT INTO learning_tasks (plan_id, 阶段, 事项, title, 预计投入, estimated_hours,"
-                " estimated_weeks, 验收标准, acceptance_items, 资源起点, sort, skill_tags) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " estimated_weeks, 验收标准, acceptance_items, 资源起点, sort, skill_tags,"
+                " source_type, source_ref_id, source_skill) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    plan_id, t.阶段, t.事项, title, cost_text, hours, weeks,
-                    acceptance_text, json.dumps(acceptance_items, ensure_ascii=False),
-                    resource_start, i, json.dumps(tags, ensure_ascii=False),
+                    plan_id, fields["阶段"], fields["事项"], fields["title"], fields["cost_text"],
+                    fields["hours"], fields["weeks"], fields["acceptance_text"],
+                    json.dumps(fields["acceptance_items"], ensure_ascii=False),
+                    fields["resource_start"], i, json.dumps(fields["tags"], ensure_ascii=False),
+                    source_type, source_ref_id, source_skill,
                 ),
             )
         # 种子来源留痕（审计）：追加到标题
-        source_tag = {
-            "report": "来自报告行动计划", "match": "来自匹配短板",
-            "weak": "来自面试薄弱项", "explore": "来自探方向缺失技能", "": "综合生成",
-        }.get(bundle["source"], "")
+        suffix = _source_suffix(bundle.get("source_tags") or [], bundle.get("source") or "")
         conn.execute(
             "UPDATE learning_plans SET title = ? WHERE id = ?",
-            (f"{draft.标题}（{source_tag}）", plan_id),
+            (f"{draft.标题}（来自{suffix}）", plan_id),
         )
         conn.commit()
     finally:
         conn.close()
     return get_plan(plan_id)
+
+
+def append_interview_tasks(
+    plan_id: int,
+    interview_session_id: int,
+    weak_skills: list[str] | None = None,
+) -> dict:
+    """把指定场次面试的薄弱技能追加到当前计划（不归档、不丢进度、去重幂等）。"""
+    conn = get_conn()
+    try:
+        ensure_learning_tables(conn)
+        prow = conn.execute(
+            "SELECT id, student_id, job_code, title, weekly_hours, status, seed_sources"
+            " FROM learning_plans WHERE id = ?",
+            (plan_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if prow is None:
+        raise ValueError(f"学习计划不存在：{plan_id}")
+    if (prow["status"] or "") == "archived":
+        raise ValueError("旧计划只能查看，不能追加任务")
+    student_id = int(prow["student_id"])
+    job_code = prow["job_code"] or ""
+    weekly_hours = int(prow["weekly_hours"] or 10)
+
+    try:
+        from server.app.services.interview import session_weak_skills
+
+        info = session_weak_skills(int(interview_session_id), student_id)
+    except Exception as exc:  # noqa: BLE001 面试不存在/不属于当前学生/未完成评估
+        raise ValueError(str(exc)) from exc
+    if job_code and info.get("job_code") and str(info["job_code"]) != str(job_code):
+        raise ValueError("面试岗位与学习计划岗位不一致，无法追加")
+
+    raw_skills = weak_skills if weak_skills is not None else info.get("weak_skills") or []
+    skills: list[str] = []
+    seen_skill: set[str] = set()
+    for item in raw_skills:
+        skill = str(item or "").strip()
+        key = skill.casefold()
+        if skill and key not in seen_skill:
+            seen_skill.add(key)
+            skills.append(skill)
+    if not skills:
+        raise ValueError("本次面试未识别到标准薄弱技能，无法追加任务")
+
+    conn = get_conn()
+    try:
+        ensure_learning_tables(conn)
+        rows = conn.execute(
+            "SELECT id, 阶段, 事项, title, source_type, source_skill"
+            " FROM learning_tasks WHERE plan_id = ?",
+            (plan_id,),
+        ).fetchall()
+        existing_skill = {
+            str(r["source_skill"] or "").strip().casefold()
+            for r in rows
+            if (r["source_type"] or "") == "interview" and str(r["source_skill"] or "").strip()
+        }
+        # 兼容迁移前生成的任务：标题/事项含“面试”且含技能名，视为已覆盖该薄弱技能
+        for r in rows:
+            text = f"{r['title'] or ''} {r['事项'] or ''}"
+            for skill in skills:
+                if f"面试演练薄弱项：{skill}" in text or (
+                    "面试" in text and _text_hits_skill(text, skill)
+                ):
+                    existing_skill.add(skill.casefold())
+        to_add: list[str] = []
+        skipped: list[str] = []
+        for skill in skills:
+            if skill.casefold() in existing_skill:
+                skipped.append(skill)
+            else:
+                to_add.append(skill)
+        srow = conn.execute(
+            "SELECT profile_json FROM students WHERE id = ?", (student_id,)
+        ).fetchone()
+        profile_json = (srow["profile_json"] if srow else "") or "{}"
+        job_name = ""
+        if job_code:
+            jrow = conn.execute(
+                "SELECT 职位名称 FROM jobs WHERE 职位编码 = ?", (job_code,)
+            ).fetchone()
+            job_name = jrow["职位名称"] if jrow else ""
+    finally:
+        conn.close()
+
+    added_skills: list[str] = []
+    tasks_added = 0
+    if to_add:
+        try:
+            profile = json.loads(profile_json or "{}")
+        except (ValueError, TypeError):
+            profile = {}
+        known_skills, existing_experiences = _profile_context(profile)
+        seeds = _weak_seeds(to_add, int(interview_session_id))
+        draft = _refine(
+            [_seed_for_llm(s) for s in seeds],
+            weekly_hours,
+            job_name,
+            known_skills,
+            existing_experiences,
+        )
+        if not draft.任务:
+            raise ValueError("未能生成面试薄弱项任务，请稍后重试")
+        conn = get_conn()
+        try:
+            ensure_learning_tables(conn)
+            max_row = conn.execute(
+                "SELECT MAX(sort) AS m FROM learning_tasks WHERE plan_id = ?", (plan_id,)
+            ).fetchone()
+            next_sort = int(max_row["m"]) + 1 if max_row and max_row["m"] is not None else 0
+            for seed, t in zip(seeds, draft.任务):
+                fields = _task_fields_from_draft(t, job_name, profile_json)
+                conn.execute(
+                    "INSERT INTO learning_tasks (plan_id, 阶段, 事项, title, 预计投入, estimated_hours,"
+                    " estimated_weeks, 验收标准, acceptance_items, 资源起点, sort, skill_tags,"
+                    " source_type, source_ref_id, source_skill) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        plan_id, fields["阶段"], fields["事项"], fields["title"], fields["cost_text"],
+                        fields["hours"], fields["weeks"], fields["acceptance_text"],
+                        json.dumps(fields["acceptance_items"], ensure_ascii=False),
+                        fields["resource_start"], next_sort, json.dumps(fields["tags"], ensure_ascii=False),
+                        "interview", int(interview_session_id), seed.get("source_skill", ""),
+                    ),
+                )
+                next_sort += 1
+                tasks_added += 1
+                added_skills.append(seed.get("source_skill", ""))
+            sources = _parse_sources(prow["seed_sources"])
+            _merge_sources(
+                sources,
+                _source_item("interview", interview_session_id, info.get("time") or ""),
+            )
+            conn.execute(
+                "UPDATE learning_plans SET seed_sources = ?,"
+                " updated_at = datetime('now', 'localtime') WHERE id = ?",
+                (json.dumps(sources, ensure_ascii=False), plan_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return {
+        "plan": get_plan(plan_id),
+        "added_skills": added_skills,
+        "skipped_skills": skipped,
+        "tasks_added": tasks_added,
+    }
+
+
+def _source_updates(
+    student_id: int,
+    job_code: str | None,
+    sources: list[dict],
+    plan_created_at: str,
+) -> dict:
+    """判断计划生成后是否出现更新的同岗位报告或已完成面试评估。"""
+    conn = get_conn()
+    try:
+        if job_code:
+            report = conn.execute(
+                "SELECT id, title, created_at FROM reports"
+                " WHERE student_id = ? AND job_code = ? ORDER BY id DESC LIMIT 1",
+                (student_id, job_code),
+            ).fetchone()
+        else:
+            report = conn.execute(
+                "SELECT id, title, created_at FROM reports"
+                " WHERE student_id = ? ORDER BY id DESC LIMIT 1",
+                (student_id,),
+            ).fetchone()
+    finally:
+        conn.close()
+
+    newer_report = None
+    if report:
+        report_sources = [s for s in sources if s.get("type") == "report"]
+        report_ids = {int(s.get("id") or 0) for s in report_sources}
+        baseline = max(
+            [s.get("time") or "" for s in report_sources] + [plan_created_at or ""]
+        )
+        if int(report["id"]) not in report_ids and (report["created_at"] or "") > baseline:
+            newer_report = {
+                "id": int(report["id"]),
+                "title": report["title"] or "",
+                "time": report["created_at"] or "",
+            }
+
+    newer_interview = None
+    try:
+        from server.app.services.interview import latest_weak_skills_with_meta
+
+        skills, meta = latest_weak_skills_with_meta(student_id, job_code)
+        if meta:
+            interview_sources = [s for s in sources if s.get("type") == "interview"]
+            interview_ids = {int(s.get("id") or 0) for s in interview_sources}
+            baseline = max(
+                [s.get("time") or "" for s in interview_sources] + [plan_created_at or ""]
+            )
+            if int(meta.get("id") or 0) not in interview_ids and (meta.get("time") or "") > baseline:
+                newer_interview = {
+                    "id": int(meta.get("id") or 0),
+                    "time": meta.get("time") or "",
+                    "weak_skills": skills,
+                }
+    except Exception:  # noqa: BLE001 面试表不存在等不影响计划读取
+        pass
+    return {"newer_report": newer_report, "newer_interview": newer_interview}
 
 
 def get_plan(plan_id: int) -> dict | None:
@@ -463,7 +918,7 @@ def get_plan(plan_id: int) -> dict | None:
         ensure_learning_tables(conn)
         prow = conn.execute(
             "SELECT id, student_id, job_code, title, weekly_hours, status, based_on_profile_at,"
-            " archived_at, created_at, updated_at FROM learning_plans WHERE id = ?",
+            " seed_sources, archived_at, created_at, updated_at FROM learning_plans WHERE id = ?",
             (plan_id,),
         ).fetchone()
         if prow is None:
@@ -474,7 +929,8 @@ def get_plan(plan_id: int) -> dict | None:
         profile_json = (srow["profile_json"] if srow else "") or "{}"
         rows = conn.execute(
             "SELECT id, 阶段, 事项, title, 预计投入, estimated_hours, estimated_weeks,"
-            " 验收标准, acceptance_items, 资源起点, status, sort, skill_tags, synced_at "
+            " 验收标准, acceptance_items, 资源起点, status, sort, skill_tags, synced_at,"
+            " source_type, source_ref_id, source_skill "
             "FROM learning_tasks WHERE plan_id = ? ORDER BY sort, id",
             (plan_id,),
         ).fetchall()
@@ -546,8 +1002,16 @@ def get_plan(plan_id: int) -> dict | None:
         and profile_updated_at
         and profile_updated_at > prow["based_on_profile_at"]
     )
+    sources = _parse_sources(prow["seed_sources"])
     return {
         **dict(prow),
+        "seed_sources": sources,
+        "source_updates": _source_updates(
+            int(prow["student_id"]),
+            prow["job_code"] or "",
+            sources,
+            prow["created_at"] or "",
+        ),
         "任务": tasks,
         "进度": {"总数": len(tasks), "完成": done},
         "profile_updated_at": profile_updated_at,
@@ -562,7 +1026,7 @@ def list_plans(student_id: int) -> list[dict]:
         ensure_learning_tables(conn)
         plans = [dict(r) for r in conn.execute(
             "SELECT id, student_id, job_code, title, weekly_hours, status, based_on_profile_at,"
-            " archived_at, created_at FROM learning_plans WHERE student_id = ?"
+            " seed_sources, archived_at, created_at FROM learning_plans WHERE student_id = ?"
             " ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, id DESC",
             (student_id,),
         ).fetchall()]
@@ -613,6 +1077,13 @@ def list_plans(student_id: int) -> list[dict]:
                 and p["based_on_profile_at"]
                 and profile_updated_at
                 and profile_updated_at > p["based_on_profile_at"]
+            )
+            p["seed_sources"] = _parse_sources(p.get("seed_sources"))
+            p["source_updates"] = _source_updates(
+                student_id,
+                p.get("job_code") or "",
+                p["seed_sources"],
+                p.get("created_at") or "",
             )
     finally:
         conn.close()
@@ -903,6 +1374,172 @@ def sync_task_to_profile(task_id: int, plan_id: int | None = None) -> dict:
     }
 
 
+def _skill_name_key(item: str) -> str:
+    """技能名归一：取冒号前技能名，去空白并小写，用于跨来源匹配。"""
+    return str(item or "").split("：", 1)[0].split(":", 1)[0].strip().lower()
+
+
+def _prune_skill_evidence(evidence: list, skill_key: str) -> list:
+    """从画像依据中移除计划同步生成的该技能记录；多技能行只去掉该技能，空行丢弃。"""
+    markers = ("确认掌握技能：", "已同步技能保留：")
+    pruned: list = []
+    for line in evidence:
+        text = str(line)
+        changed = False
+        for marker in markers:
+            idx = text.find(marker)
+            if idx < 0:
+                continue
+            head = text[: idx + len(marker)]
+            tail = text[idx + len(marker):]
+            parts = [p.strip() for p in re.split(r"[、,，]", tail) if p.strip()]
+            kept = [p for p in parts if _skill_name_key(p) != skill_key]
+            if len(kept) != len(parts):
+                changed = True
+                text = (head + "、".join(kept)) if kept else ""
+            break
+        if changed and not text.strip():
+            continue
+        pruned.append(text if changed else line)
+    return pruned
+
+
+def remove_profile_skill(student_id: int, skill: str) -> dict:
+    """从画像定向移除技能（成长计划同步的逆操作）：确认式确定性更新，无 LLM。
+
+    - 只移除匹配技能名的画像技能条目，并清理计划同步生成的对应画像依据
+    - 旧画像存档 profile_history（source=skill_remove）
+    - 关联计划中已同步该技能的任务恢复未记入（synced_at 清空），可重新记入
+    - 完整度确定性重算；五维强度/竞争力不变
+    - 有可用目标岗位时自动重算并落库当前岗位匹配（失败不阻断移除）
+    """
+    key = _skill_name_key(skill)
+    if not key:
+        raise ValueError("请指定要移除的技能名")
+    student_id = int(student_id)
+    conn = get_conn()
+    affected_job_codes: list[tuple[str, str]] = []
+    removed_items: list[str] = []
+    unsynced_tasks: list[int] = []
+    match_job_code = ""
+    completeness_out = None
+    try:
+        ensure_learning_tables(conn)
+        ensure_match_results_table(conn)
+        srow = conn.execute(
+            "SELECT name, profile_json, completeness, competitiveness FROM students WHERE id = ?",
+            (student_id,),
+        ).fetchone()
+        if srow is None:
+            raise ValueError(f"学生画像不存在：{student_id}")
+        profile = json.loads(srow["profile_json"] or "{}")
+        skills = list(profile.get("专业技能") or [])
+        kept_skills: list[str] = []
+        for item in skills:
+            if _skill_name_key(item) == key:
+                removed_items.append(str(item))
+            else:
+                kept_skills.append(item)
+        if not removed_items:
+            raise ValueError(f"画像中不存在该技能：{str(skill).strip()}")
+
+        # 关联成长计划任务：已同步且包含该技能的任务恢复为未记入
+        rows = conn.execute(
+            "SELECT t.id, t.skill_tags, p.status AS plan_status, p.job_code AS job_code"
+            " FROM learning_tasks t JOIN learning_plans p ON p.id = t.plan_id"
+            " WHERE p.student_id = ? AND t.synced_at != ''",
+            (student_id,),
+        ).fetchall()
+        for row in rows:
+            try:
+                tags = json.loads(row["skill_tags"] or "[]")
+            except (TypeError, ValueError):
+                tags = []
+            if any(_skill_name_key(t) == key for t in tags):
+                unsynced_tasks.append(int(row["id"]))
+                if row["job_code"]:
+                    affected_job_codes.append((str(row["plan_status"] or ""), str(row["job_code"])))
+
+        evidence = _prune_skill_evidence(list(profile.get("画像依据") or []), key)
+        archive_profile(
+            student_id, srow["profile_json"], srow["completeness"], srow["competitiveness"],
+            source="skill_remove",
+        )
+        profile["专业技能"] = kept_skills
+        if "画像依据" in profile:
+            profile["画像依据"] = evidence
+        completeness = srow["completeness"]
+        try:
+            from server.app.models.student import StudentExtraction
+            from server.app.services.students import compute_completeness
+
+            completeness = compute_completeness(StudentExtraction.model_validate(profile))
+        except Exception:  # noqa: BLE001 结构不全时保留原完整度（口径诚实）
+            pass
+        conn.execute(
+            "UPDATE students SET profile_json = ?, completeness = ? WHERE id = ?",
+            (json.dumps(profile, ensure_ascii=False), completeness, student_id),
+        )
+        if unsynced_tasks:
+            placeholders = ",".join("?" for _ in unsynced_tasks)
+            conn.execute(
+                f"UPDATE learning_tasks SET synced_at = '' WHERE id IN ({placeholders})",
+                tuple(unsynced_tasks),
+            )
+        conn.commit()
+        completeness_out = completeness
+        # 目标岗位优先级：当前计划岗位 > 关联计划岗位 > 最近一次单岗匹配岗位
+        active_jobs = [code for status, code in affected_job_codes if status == "active"]
+        if active_jobs:
+            match_job_code = active_jobs[0]
+        elif affected_job_codes:
+            match_job_code = affected_job_codes[0][1]
+        else:
+            row = conn.execute(
+                "SELECT job_code FROM match_results WHERE student_id = ?"
+                " AND source IN ('single', 'compare') AND job_code != ''"
+                " ORDER BY id DESC LIMIT 1",
+                (student_id,),
+            ).fetchone()
+            if row:
+                match_job_code = str(row["job_code"] or "")
+    finally:
+        conn.close()
+
+    removed_name = removed_items[0].split("：", 1)[0].split(":", 1)[0].strip()
+    base_tip = f"已从画像移除技能「{removed_name}」"
+    if unsynced_tasks:
+        base_tip += "，关联成长计划任务已恢复为未记入"
+    match_info = None
+    match_updated = False
+    match_error = ""
+    if match_job_code:
+        try:
+            match_info = _refresh_match_after_sync(student_id, match_job_code)
+            match_updated = True
+        except Exception as exc:  # noqa: BLE001 匹配刷新失败不阻断技能移除
+            match_error = str(exc)[:160]
+    if match_updated and match_info:
+        prev = match_info.get("previous_total")
+        delta = f"{prev} → {match_info.get('总分')}" if prev is not None else f"{match_info.get('总分')}"
+        tip = f"{base_tip}；当前岗位匹配已更新：{delta}（{match_info.get('匹配等级', '')}）"
+    elif match_error:
+        tip = f"{base_tip}；当前岗位匹配更新失败，可稍后重新匹配"
+    else:
+        tip = base_tip
+    return {
+        "student_id": student_id,
+        "removed_skill": removed_items[0].split("：", 1)[0].split(":", 1)[0].strip(),
+        "removed_items": removed_items,
+        "unsynced_tasks": unsynced_tasks,
+        "completeness": completeness_out,
+        "match_updated": match_updated,
+        "match": match_info,
+        "match_error": match_error,
+        "提示": tip,
+    }
+
+
 def add_task(plan_id: int, payload: dict) -> dict | None:
     """手动添加任务（学生资产可增）。"""
     conn = get_conn()
@@ -910,8 +1547,9 @@ def add_task(plan_id: int, payload: dict) -> dict | None:
         ensure_learning_tables(conn)
         row = conn.execute("SELECT MAX(sort) AS m FROM learning_tasks WHERE plan_id = ?", (plan_id,)).fetchone()
         cur = conn.execute(
-            "INSERT INTO learning_tasks (plan_id, 阶段, 事项, 预计投入, 验收标准, 资源起点, sort) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO learning_tasks (plan_id, 阶段, 事项, 预计投入, 验收标准, 资源起点, sort,"
+            " source_type, source_ref_id, source_skill) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', 0, '')",
             (
                 plan_id,
                 payload.get("阶段") or "短期",

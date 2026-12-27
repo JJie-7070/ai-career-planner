@@ -184,6 +184,12 @@ def test_system_prompt_context_and_no_id_leak():
     assert "不要直接调用需要确认的写操作工具" in with_student
     assert "必须先输出 1–3 句分析/依据" in with_student
     assert "岗位画像摘要" in with_student
+    # 匹配工具自动生成匹配结果与生涯规划，不再引导单独生成报告
+    assert "同时生成匹配结果与生涯规划" in with_student
+    assert "不需要再单独调用生成报告工具" in with_student
+    # 工具结果的小数分数必须原样保留，避免 65.9 被模型说成 66
+    assert "保留小数" in with_student
+    assert "65.9 不写成 66" in with_student
 
 
 def test_compact_context_truncates_summary_to_300(monkeypatch):

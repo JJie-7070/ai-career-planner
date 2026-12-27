@@ -1,8 +1,8 @@
 <template>
   <div class="wb">
-    <!-- 对话 header：学生切换器 + 微型指标 + 速览抽屉开关 -->
+    <!-- 对话 header：会话标题（可重命名） + 学生速览抽屉开关 -->
     <header class="wb-head">
-      <div class="wb-head-left">
+      <div class="wb-head-side wb-head-left">
         <template v-if="students.length > 1">
           <el-select
             v-model="studentId"
@@ -20,23 +20,44 @@
             />
           </el-select>
         </template>
-        <template v-else-if="student">
-          <span class="wb-name">{{ student.name || '我的画像' }}</span>
-          <span v-if="student.remark" class="wb-remark">{{ student.remark }}</span>
-        </template>
-        <template v-else-if="booted && !loading">
-          <span class="wb-name">暂无画像</span>
-          <el-button size="small" type="primary" plain @click="$router.push('/student')">去生成画像</el-button>
-        </template>
-        <template v-if="student">
-          <el-tag size="small" effect="plain">{{ student.profile.学历 || '学历未填' }}</el-tag>
-          <span class="wb-metric">完整度 <b>{{ Math.round(student.completeness || 0) }}%</b></span>
-          <span class="wb-metric">竞争力 <b>{{ student.competitiveness ?? '-' }}</b></span>
-        </template>
       </div>
-      <el-button size="small" plain class="wb-handle" @click="panelOpen = !panelOpen">
-        {{ panelOpen ? '收起速览 »' : '« 学生速览' }}
-      </el-button>
+      <div class="wb-session">
+        <template v-if="!editingTitle">
+          <span class="wb-session-title" :title="activeSessionTitle || '新对话'">
+            {{ activeSessionTitle || '新对话' }}
+          </span>
+          <el-button
+            v-if="activeSessionId"
+            class="wb-title-edit"
+            link
+            size="small"
+            title="重命名对话"
+            aria-label="重命名对话"
+            @click="startTitleEdit"
+          >
+            <el-icon><Edit /></el-icon>
+          </el-button>
+        </template>
+        <div v-else class="wb-title-form">
+          <el-input
+            ref="titleInputRef"
+            v-model="titleDraft"
+            class="wb-title-input"
+            size="small"
+            maxlength="40"
+            placeholder="输入对话标题，留空恢复默认"
+            @keyup.enter="saveTitle"
+            @keyup.esc="cancelTitleEdit"
+          />
+          <el-button size="small" type="primary" :loading="titleSaving" @click="saveTitle">保存</el-button>
+          <el-button size="small" @click="cancelTitleEdit">取消</el-button>
+        </div>
+      </div>
+      <div class="wb-head-side wb-head-right">
+        <el-button size="small" plain class="wb-handle" @click="panelOpen = !panelOpen">
+          {{ panelOpen ? '收起速览 »' : '« 学生速览' }}
+        </el-button>
+      </div>
     </header>
 
     <!-- 对话主体（贴边占满：loadStudent 置空 student 不得卸载 AgentPanel，以 studentId 为挂载条件） -->
@@ -48,6 +69,7 @@
         <AgentPanel
           v-else
           :student-id="studentId"
+          hide-header
           @refresh="loadStudent"
           @pick-job="goMatchJob"
           @student-bound="onStudentBound"
@@ -164,9 +186,11 @@
 // 学生工作台（第二批改造）：对话贴边占满内容区，行动轨 + 四卡收进右侧速览面板。
 // 面板与对话分栏共享空间，分隔条可拖拽调宽（宽度记忆到 localStorage）。
 // 行动轨完成态由数据库事实驱动（跨标签一致），flow 仅补充"进行中岗位"副标题。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import {
+  agentRenameSession,
   getMatrix,
   getResumeDocuments,
   getStudent,
@@ -180,6 +204,11 @@ import AgentPanel from '../components/agent/AgentPanel.vue'
 import { flow, setFlow } from '../composables/useFlow'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
 import { setGuideSuppressed } from '../composables/useGuideAssistant'
+import {
+  activeSessionId,
+  activeSessionTitle,
+  touchSessions,
+} from '../composables/useAgentSession'
 
 const router = useRouter()
 const loading = ref(true)
@@ -219,6 +248,41 @@ const reports = ref([])
 const plans = ref([])
 const matrix = ref(null)
 const prepDone = ref(false)
+const editingTitle = ref(false)
+const titleDraft = ref('')
+const titleSaving = ref(false)
+const titleInputRef = ref(null)
+
+const startTitleEdit = async () => {
+  if (!activeSessionId.value) return
+  titleDraft.value = activeSessionTitle.value || ''
+  editingTitle.value = true
+  await nextTick()
+  titleInputRef.value?.focus?.()
+}
+const cancelTitleEdit = () => {
+  editingTitle.value = false
+  titleDraft.value = ''
+}
+const saveTitle = async () => {
+  if (!activeSessionId.value || titleSaving.value) return
+  titleSaving.value = true
+  try {
+    const res = await agentRenameSession(activeSessionId.value, {
+      student_id: studentId.value,
+      title: titleDraft.value,
+    })
+    activeSessionTitle.value = res.title || '新对话'
+    editingTitle.value = false
+    titleDraft.value = ''
+    touchSessions()
+    ElMessage.success('标题已更新')
+  } catch {
+    // 请求拦截器已展示错误，保留编辑态便于修改后重试
+  } finally {
+    titleSaving.value = false
+  }
+}
 
 const profileLabel = (s) =>
   `${s.name || '学生 ' + s.student_id}（${s.remark || s.专业 || '专业未填'}）`
@@ -310,6 +374,7 @@ const onStudentBound = async (id) => {
 
 // 学生切换同步全局状态（侧边栏历史区读取）
 watch(studentId, (v) => setCurrentStudent(v))
+watch(activeSessionId, () => cancelTitleEdit())
 // 速览面板展开时隐藏全局引导浮球，避免压住面板内容
 watch(panelOpen, (open) => setGuideSuppressed(open))
 onBeforeUnmount(() => setGuideSuppressed(false))
@@ -384,21 +449,40 @@ onMounted(async () => {
 /* 工作台贴边布局：对话成为页面主体（D2 单容器的唯一例外，产品形态优先） */
 .wb { height: 100%; display: flex; flex-direction: column; min-height: 0; }
 .wb-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   padding: 10px 16px;
   border-bottom: 1px solid #e5e7eb;
   background: #fff;
   flex-shrink: 0;
 }
-.wb-head-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.wb-head-side { display: flex; align-items: center; min-width: 0; }
+.wb-head-left { justify-content: flex-start; gap: 10px; }
+.wb-head-right { justify-content: flex-end; }
 .student-pick { width: 240px; flex-shrink: 0; }
-.wb-name { font-size: 15px; font-weight: 700; color: var(--warm-text); }
-.wb-remark { font-size: 13px; color: var(--warm-text-muted); }
-.wb-metric { font-size: 14px; color: var(--warm-text-muted); }
-.wb-metric b { color: var(--warm-text); font-size: 15px; }
+.wb-session {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(60vw, 560px);
+}
+.wb-session-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--warm-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.6;
+}
+.wb-title-edit { color: var(--warm-text-muted); opacity: 0.55; padding: 2px; }
+.wb-title-edit:hover { opacity: 1; color: var(--warm-text); }
+.wb-title-form { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.wb-title-input { width: 280px; }
 
 .wb-body { flex: 1; min-height: 0; display: flex; padding: 0 0 12px 16px; }
 .wb-chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -526,5 +610,6 @@ onMounted(async () => {
 @media (max-width: 992px) {
   .wb-head-left { gap: 6px; }
   .student-pick { width: 180px; }
+  .wb-session { max-width: 52vw; }
 }
 </style>

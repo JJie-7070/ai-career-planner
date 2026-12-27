@@ -106,6 +106,7 @@ export const listStudents = (keyword) =>
   http.get('/students', { params: keyword ? { keyword } : {} })
 export const deleteStudent = (id) => http.delete(`/students/${id}`)
 export const updateStudentRemark = (id, remark) => http.patch(`/students/${id}/remark`, { remark })
+export const removeStudentSkill = (id, skill) => http.post(`/students/${id}/skills/remove`, { skill })
 
 // ---------- 岗位画像与发展路径 ----------
 export const listPortraits = (params) => http.get('/jobs/portraits', { params })
@@ -119,13 +120,6 @@ export const compareMatch = (payload) => http.post('/match/compare', payload)
 export const getMatchHistory = (studentId, params = {}) =>
   http.get('/match/history', { params: { student_id: studentId, ...params } })
 export const getMatchHistoryById = (id) => http.get(`/match/history/${id}`)
-// 匹配历史批量导出 CSV（P2-3），返回 Blob
-export const exportMatchHistory = (studentId, params = {}) =>
-  http.get('/match/history/export.csv', {
-    params: { student_id: studentId, ...params },
-    responseType: 'blob',
-  })
-
 // ---------- 生涯报告 ----------
 export const createReport = (payload) => http.post('/reports', payload)
 export const listReports = (studentId) =>
@@ -201,6 +195,8 @@ export const createPlan = (payload) => http.post('/plans', payload, { timeout: 9
 export const listPlans = (studentId) => http.get('/plans', { params: { student_id: studentId } })
 export const getPlan = (planId) => http.get(`/plans/${planId}`)
 export const addPlanTask = (planId, payload) => http.post(`/plans/${planId}/tasks`, payload)
+export const appendInterviewTasks = (planId, payload) =>
+  http.post(`/plans/${planId}/tasks/from-interview`, payload, { timeout: 90000 })
 export const patchPlanTask = (planId, taskId, status) =>
   http.patch(`/plans/${planId}/tasks/${taskId}`, { status })
 export const updatePlan = (planId, payload) => http.patch(`/plans/${planId}`, payload)

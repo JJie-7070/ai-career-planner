@@ -71,7 +71,7 @@ class TestLearningResources:
     def test_real_links_and_no_react_confusion(self):
         hits = find_resources("用 Go 完成一个后端服务并学习 Docker 部署", ["Go", "Docker"])
         assert hits and all(h["链接"].startswith("https://") for h in hits)
-        assert any("go.dev" in h["链接"] for h in hits)
+        assert any("golang.google.cn" in h["链接"] for h in hits)
 
         agent_hits = find_resources("Agent 小项目：ReAct 与 MCP", ["React"])
         assert agent_hits
@@ -79,6 +79,31 @@ class TestLearningResources:
 
     def test_unknown_text_returns_empty(self):
         assert find_resources("量子纠缠与星际航行", []) == []
+
+    def test_registry_links_and_curated_sources(self):
+        from server.app.services.learning_resources import RESOURCE_REGISTRY
+
+        links = [item["链接"] for item in RESOURCE_REGISTRY]
+        assert len(links) == len(set(links)), "资源链接不应重复"
+        assert all(link.startswith("https://") for link in links)
+        assert not any("huggingface.co" in link for link in links), "HF 链接应使用境内可访问镜像"
+        types = {item["类型"] for item in RESOURCE_REGISTRY}
+        assert {"视频课程", "开源项目"} <= types
+        bili = [i for i in RESOURCE_REGISTRY if i["类型"] == "视频课程"]
+        gh = [i for i in RESOURCE_REGISTRY if i["类型"] == "开源项目"]
+        assert bili and all("bilibili.com/video/BV" in i["链接"] for i in bili)
+        assert gh and all("github.com/" in i["链接"] for i in gh)
+
+    def test_find_resources_mixes_primary_and_curated(self):
+        hits = find_resources("学习 Python 基础语法与面向对象", ["Python"])
+        assert len(hits) == 2
+        assert any("docs.python.org" in h["链接"] for h in hits)
+        assert any(h["类型"] in ("视频课程", "开源项目") for h in hits)
+
+        # 项目实战类任务优先开源项目
+        proj = find_resources("用 FastAPI 完成一个全栈项目并部署上线", ["FastAPI"])
+        assert any("fastapi.tiangolo.com" in h["链接"] for h in proj)
+        assert any(h["类型"] == "开源项目" and "github.com" in h["链接"] for h in proj)
 
 
 class TestPlanLifecycle:

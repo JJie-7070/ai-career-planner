@@ -85,8 +85,14 @@
     <div class="tc-dim" v-if="m.payload.缺失技能?.length">
       <span class="miss">缺失：{{ m.payload.缺失技能.join('、') }}</span>
     </div>
+    <div class="tc-row" v-if="m.payload['报告id']">
+      <span class="k">生涯规划</span>
+      <span class="v">{{ m.payload.报告完整 ? '已生成（内容完整）' : '已生成（部分内容缺失）' }}</span>
+    </div>
     <div class="tc-link">
-      <a @click="router.push(m.payload.详情路由)">查看得分依据</a>
+      <a @click="router.push(m.payload.详情路由)">
+        {{ m.payload['报告id'] ? '查看匹配结果与生涯规划' : '查看得分依据' }}
+      </a>
     </div>
   </div>
 
@@ -255,8 +261,8 @@ const router = useRouter()
   width: fit-content;
   max-width: 78%;
   margin-left: auto;
-  background: #2b3038;
-  color: #fff;
+  background: #f2f3f5;
+  color: #1f2329;
   border-radius: 16px 16px 4px 16px;
   padding: 9px 14px;
   box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08);

@@ -49,6 +49,68 @@
           </div>
         </el-alert>
 
+        <el-alert
+          v-if="interviewSessionId"
+          type="info"
+          :closable="false"
+          class="reminder interview-banner"
+        >
+          <template #title>
+            本场面试薄弱技能：{{ interviewContext?.weak_skills?.length ? interviewContext.weak_skills.join('、') : '未识别到标准薄弱技能' }}
+          </template>
+          <div v-if="interviewContext?.weak_skills_unmapped?.length" class="banner-sub">
+            待归类建议：{{ interviewContext.weak_skills_unmapped.join('、') }}
+          </div>
+          <div class="banner-sub">
+            {{ interviewBannerText }}
+          </div>
+          <div v-if="planDetail && planDetail.status !== 'archived'" class="reminder-actions">
+            <el-button
+              v-if="!interviewIncluded && (interviewContext?.weak_skills || []).length"
+              size="small"
+              type="primary"
+              plain
+              :loading="updatingPlan"
+              @click="appendInterviewFromPlan"
+            >追加到当前计划</el-button>
+            <el-button
+              v-if="!interviewIncluded"
+              size="small"
+              plain
+              :loading="updatingPlan"
+              @click="regenerateCurrentPlan"
+            >重新生成计划</el-button>
+          </div>
+        </el-alert>
+
+        <el-alert
+          v-if="sourceUpdates.newer_report || sourceUpdates.newer_interview"
+          type="warning"
+          :closable="false"
+          class="reminder"
+        >
+          <template #title>有新评估，建议更新当前计划</template>
+          <div class="banner-sub">
+            <span v-if="sourceUpdates.newer_report">
+              有新报告：{{ sourceUpdates.newer_report.title || '生涯报告' }}（{{ (sourceUpdates.newer_report.time || '').slice(0, 16) }}）
+            </span>
+            <span v-if="sourceUpdates.newer_interview">
+              有新面试评估：{{ (sourceUpdates.newer_interview.time || '').slice(0, 16) }}，薄弱技能 {{ (sourceUpdates.newer_interview.weak_skills || []).join('、') || '未识别' }}
+            </span>
+          </div>
+          <div v-if="planDetail && planDetail.status !== 'archived'" class="reminder-actions">
+            <el-button
+              v-if="sourceUpdates.newer_interview && sourceUpdates.newer_interview.id"
+              size="small"
+              type="primary"
+              plain
+              :loading="updatingPlan"
+              @click="appendNewerInterview"
+            >追加新面试薄弱项</el-button>
+            <el-button size="small" plain :loading="updatingPlan" @click="regenerateCurrentPlan">重新生成计划</el-button>
+          </div>
+        </el-alert>
+
         <!-- 被动评估提醒（不做监督打卡：人来了才看到） -->
         <el-alert v-if="staleReminder" type="warning" :closable="false" class="reminder">
           <template #title>
@@ -72,11 +134,11 @@
             >
               {{ createFormOpen ? '收起新建计划' : '＋ 新建计划' }}
             </el-button>
-            <span v-if="!plans.length || createFormOpen" class="plan-create-label">
+            <span v-if="showCreateForm" class="plan-create-label">
               {{ plans.length ? '新建学习计划' : '生成新的学习计划' }}
             </span>
           </div>
-          <template v-if="!plans.length || createFormOpen">
+          <template v-if="showCreateForm">
             <el-form inline size="small" class="create-form">
               <el-form-item label="每周可投入">
                 <el-input-number v-model="weeklyHours" :min="1" :max="40" style="width: 110px" />
@@ -87,11 +149,11 @@
               </el-form-item>
             </el-form>
             <el-alert
-              v-if="fromInterview"
+              v-if="interviewSessionId && !hasTargetPlan"
               type="info"
               :closable="false"
               class="from-interview-tip"
-              title="已带入最近一次模拟面试的薄弱技能，点击「生成计划」即可纳入任务。"
+              title="将带入本场面试薄弱技能生成该岗位计划，点击「生成计划」即可纳入任务。"
             />
           </template>
         </div>
@@ -106,6 +168,12 @@
                 <el-tag v-else-if="plan.stale" size="small" type="warning" effect="plain">基于旧画像</el-tag>
               </div>
               <span class="plan-meta">{{ plan.weekly_hours }}h/周</span>
+              <el-tag
+                v-if="plan.job_code && queryJobCode"
+                size="small"
+                effect="plain"
+                type="info"
+              >{{ plan.job_code === queryJobCode ? '当前岗位' : plan.job_code }}</el-tag>
               <el-button
                 v-if="plan.status === 'archived'"
                 size="small"
@@ -126,7 +194,6 @@
                   <el-dropdown-menu>
                     <el-dropdown-item v-if="plan.status !== 'archived'" command="editPlan">编辑计划</el-dropdown-item>
                     <el-dropdown-item v-if="plan.status !== 'archived'" command="regenerate">重新生成计划</el-dropdown-item>
-                    <el-dropdown-item command="ics">导出 .ics</el-dropdown-item>
                     <el-dropdown-item command="delete" divided>删除计划</el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
@@ -140,6 +207,18 @@
                 :color="progressColorFn"
               />
               <span class="plan-progress-text">完成 {{ plan.进度.完成 }}/{{ plan.进度.总数 }}</span>
+            </div>
+            <div
+              v-if="expandedPlan === plan.id && planDetail?.seed_sources?.length"
+              class="plan-sources"
+            >
+              <span class="detail-label">生成依据</span>
+              <el-tag
+                v-for="src in planDetail.seed_sources"
+                :key="src.type + '-' + src.id"
+                size="small"
+                effect="plain"
+              >{{ src.label || sourceLabel(src.type) }}{{ src.time ? ' · ' + src.time.slice(0, 10) : '' }}</el-tag>
             </div>
 
             <div v-if="pendingSyncCount(plan)" class="sync-hint-row">
@@ -207,6 +286,10 @@
                       v-if="!(task.skill_tags || []).length && task.技能同步提示"
                       class="mastered-flag"
                     >{{ plainSyncHint(task.技能同步提示) }}</span>
+                    <span
+                      v-if="task.source_type"
+                      class="source-chip"
+                    >{{ sourceLabel(task.source_type) }}</span>
                     <span v-if="task.synced_at" class="sync-flag">已记入</span>
                     <span
                       v-else-if="task.status === 'done' && (task.skill_tags || []).length"
@@ -378,10 +461,12 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   addPlanTask,
+  appendInterviewTasks,
   createPlan as createPlanApi,
   deletePlan,
   deletePlanTask,
   getGrowth,
+  getInterviewSession,
   getPlan,
   getStudent,
   listPlans,
@@ -431,7 +516,19 @@ const taskEdit = reactive({
 })
 const profileUpdated = ref('')
 const latestReportRef = ref(null)
+const updatingPlan = ref(false)
+const interviewContext = ref(null)
 const fromInterview = computed(() => route.query.from_interview === '1')
+
+const SOURCE_LABELS = {
+  report: '报告',
+  match: '匹配',
+  interview: '面试',
+  explore: '探方向',
+  manual: '手动',
+  weak: '面试',
+}
+const sourceLabel = (type) => SOURCE_LABELS[type] || type || '其他'
 
 const progressColorFn = (v) => (v >= 80 ? '#67c23a' : v >= 60 ? '#e6a23c' : '#f56c6c')
 const formatPlanTitle = (title) =>
@@ -568,6 +665,68 @@ const jobCode = computed(() => {
   return latestReport?.job_code || plans.value?.[0]?.job_code || ''
 })
 
+const queryJobCode = computed(() => String(route.query.job_code || '').trim())
+const targetJobCode = computed(() => queryJobCode.value || jobCode.value || '')
+const targetPlans = computed(() =>
+  plans.value.filter((p) => String(p.job_code || '') === String(targetJobCode.value || ''))
+)
+const hasTargetPlan = computed(() => targetPlans.value.length > 0)
+const showCreateForm = computed(() => !hasTargetPlan.value || createFormOpen.value)
+const interviewSessionId = computed(() => Number(route.query.interview_session_id || 0))
+const sourceUpdates = computed(() => planDetail.value?.source_updates || {})
+const _textHitsSkill = (text, skill) => {
+  const raw = String(skill || '').trim().toLowerCase()
+  if (!raw) return false
+  const content = String(text || '').toLowerCase()
+  if (/^[a-z0-9]+$/.test(raw)) {
+    const escaped = raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`).test(content)
+  }
+  return content.includes(raw)
+}
+const _taskCoversInterviewSkill = (task, skill) => {
+  const text = `${task.标题 || task.title || ''} ${task.事项 || ''}`
+  return Boolean(text.includes('面试') && _textHitsSkill(text, skill))
+}
+const interviewIncluded = computed(() => {
+  const weak = interviewContext.value?.weak_skills || []
+  if (!interviewSessionId.value || !planDetail.value || !weak.length) return false
+  const tasks = planDetail.value.任务 || []
+  return weak.every((skill) => tasks.some((t) => (
+    (t.source_type === 'interview'
+      && Number(t.source_ref_id || 0) === interviewSessionId.value
+      && String(t.source_skill || '').toLowerCase() === String(skill || '').toLowerCase())
+    || _taskCoversInterviewSkill(t, skill)
+  )))
+})
+const interviewBannerText = computed(() => {
+  if (!interviewSessionId.value) return ''
+  if (!hasTargetPlan.value) return '当前岗位还没有成长计划，生成时会纳入本场面试薄弱技能。'
+  if (interviewIncluded.value) return '当前计划已包含本场面试薄弱任务。'
+  if (planDetail.value?.status === 'archived') return '当前计划为旧计划，请先设为当前计划后再追加。'
+  return '当前计划尚未包含本场面试薄弱项，可追加到当前计划（保留进度）或重新生成。'
+})
+
+const loadInterviewContext = async () => {
+  const sid = interviewSessionId.value
+  if (!sid || !studentId.value) {
+    interviewContext.value = null
+    return
+  }
+  try {
+    const data = await getInterviewSession(sid, studentId.value)
+    const ev = data?.evaluation || {}
+    interviewContext.value = {
+      session_id: sid,
+      job_code: data?.job_code || '',
+      weak_skills: ev.weak_skills || [],
+      weak_skills_unmapped: ev.weak_skills_unmapped || [],
+    }
+  } catch {
+    interviewContext.value = null
+  }
+}
+
 const loadGrowth = async (code) => {
   if (!studentId.value) return
   growthJobCode.value = code || ''
@@ -652,15 +811,22 @@ const load = async () => {
     plans.value = data.items || []
     latestReportRef.value = (reportData.items || [])[0] || null
     studentDetail.value = detail
-    if (fromInterview.value) createFormOpen.value = true
-    await loadGrowth(plans.value[0]?.job_code || jobCode.value)
-    if (plans.value.length) {
-      const wanted = Number(route.query.plan_id || 0)
-      const target = (wanted && plans.value.find((p) => Number(p.id) === wanted)) || plans.value[0]
+    if (fromInterview.value && !hasTargetPlan.value) createFormOpen.value = true
+    await loadGrowth(queryJobCode.value || plans.value[0]?.job_code || jobCode.value)
+    const wanted = Number(route.query.plan_id || 0)
+    let target = wanted && plans.value.find((p) => Number(p.id) === wanted)
+    if (!target && queryJobCode.value) {
+      target = plans.value.find(
+        (p) => p.status === 'active' && String(p.job_code || '') === queryJobCode.value
+      ) || plans.value.find((p) => String(p.job_code || '') === queryJobCode.value)
+    }
+    if (!target && !queryJobCode.value) target = plans.value[0]
+    if (target) {
       await openPlan(target, { keepGrowth: true })
     } else {
       collapsePlan()
     }
+    await loadInterviewContext()
   } finally {
     loading.value = false
   }
@@ -681,56 +847,8 @@ const toggleTaskDetail = (task) => {
   expandedTaskId.value = expandedTaskId.value === task.id ? null : task.id
 }
 
-const parseHours = (text) => {
-  const m = String(text || '').match(/[\d.]+/)
-  return m ? parseFloat(m[0]) : 0
-}
-
-const exportIcs = async (plan) => {
-  const detail = expandedPlan.value === plan.id && planDetail.value ? planDetail.value : await getPlan(plan.id)
-  const tasks = detail.任务 || []
-  if (!tasks.length) {
-    ElMessage.warning('该计划暂无任务，无可导出内容')
-    return
-  }
-  const weekly = Math.max(1, plan.weekly_hours || 10)
-  const fmtDate = (d) => d.toISOString().slice(0, 10).replace(/-/g, '')
-  const start = new Date()
-  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//CareerAgent//GrowthPlan//CN']
-  let cursorWeek = 1
-  for (const stage of ['短期', '中期', '长期']) {
-    const list = tasks.filter((t) => (t.阶段 || '短期') === stage)
-    if (!list.length) continue
-    const hours = list.reduce((s, t) => s + (Number(t.预计小时) || parseHours(t.预计投入)), 0)
-    const span = Math.max(1, Math.ceil(hours / weekly))
-    const dtStart = new Date(start.getTime() + (cursorWeek - 1) * 7 * 86400000)
-    const dtEnd = new Date(start.getTime() + cursorWeek * 7 * 86400000)
-    const done = list.filter((t) => t.status === 'done').length
-    lines.push(
-      'BEGIN:VEVENT',
-      `UID:plan-${plan.id}-${stage}@career-agent`,
-      `DTSTART;VALUE=DATE:${fmtDate(dtStart)}`,
-      `DTEND;VALUE=DATE:${fmtDate(dtEnd)}`,
-      `SUMMARY:${formatPlanTitle(plan.title)} · ${stage}（第${cursorWeek}-${cursorWeek + span - 1}周，约${Math.round(hours)}h）`,
-      `DESCRIPTION:${list.length} 项任务，已完成 ${done}。预计节奏，非承诺排课。`,
-      'END:VEVENT',
-    )
-    cursorWeek += span
-  }
-  lines.push('END:VCALENDAR')
-  const blob = new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `成长计划-${formatPlanTitle(plan.title) || plan.id}.ics`
-  a.click()
-  URL.revokeObjectURL(url)
-  ElMessage.success('已导出 .ics（阶段预计节奏）')
-}
-
 const onPlanCommand = (command, plan) => {
-  if (command === 'ics') exportIcs(plan)
-  else if (command === 'delete') removePlan(plan)
+  if (command === 'delete') removePlan(plan)
   else if (command === 'editPlan') openEditPlan(plan)
   else if (command === 'regenerate') regeneratePlan(plan)
 }
@@ -802,24 +920,26 @@ const saveEditTask = async () => {
   }
 }
 
-const doCreatePlan = async (hours, targetJobCode = '') => {
+const doCreatePlan = async (hours, targetCode = '', sessionId = interviewSessionId.value) => {
   creating.value = true
   try {
-    await createPlanApi({
+    const created = await createPlanApi({
       student_id: studentId.value,
-      job_code: targetJobCode || jobCode.value || null,
+      job_code: targetCode || targetJobCode.value || null,
       weekly_hours: Number(hours) || weeklyHours.value,
+      ...(sessionId ? { interview_session_id: sessionId } : {}),
     })
     ElMessage.success('学习计划已生成')
     createFormOpen.value = false
     await load()
+    return created
   } finally {
     creating.value = false
   }
 }
 
 const createPlan = async () => {
-  const targetCode = jobCode.value || ''
+  const targetCode = targetJobCode.value || ''
   const active = plans.value.find(
     (p) => p.status !== 'archived' && String(p.job_code || '') === String(targetCode)
   )
@@ -835,6 +955,63 @@ const createPlan = async () => {
     }
   }
   await doCreatePlan(weeklyHours.value, targetCode)
+}
+
+const appendInterviewById = async (sessionId) => {
+  if (!planDetail.value || !sessionId || updatingPlan.value) return
+  updatingPlan.value = true
+  try {
+    const res = await appendInterviewTasks(planDetail.value.id, {
+      interview_session_id: Number(sessionId),
+    })
+    const added = res.added_skills || []
+    const skipped = res.skipped_skills || []
+    let msg = added.length ? `已追加面试任务：${added.join('、')}` : '本次薄弱技能已全部在计划中'
+    if (skipped.length) msg += `；已跳过：${skipped.join('、')}`
+    ElMessage.success(msg)
+    await load()
+  } catch {
+    /* 错误提示由请求拦截器统一弹出 */
+  } finally {
+    updatingPlan.value = false
+  }
+}
+
+const appendInterviewFromPlan = async () => {
+  await appendInterviewById(interviewSessionId.value)
+}
+
+const appendNewerInterview = async () => {
+  await appendInterviewById(sourceUpdates.value?.newer_interview?.id)
+}
+
+const regenerateCurrentPlan = async () => {
+  if (!planDetail.value || updatingPlan.value) return
+  try {
+    await ElMessageBox.confirm(
+      '将按当前每周可投入小时数重新生成同岗位计划，现有计划会转为旧计划。是否继续？',
+      '重新生成计划',
+      { type: 'warning', confirmButtonText: '重新生成', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  updatingPlan.value = true
+  try {
+    const sessionId = interviewSessionId.value || sourceUpdates.value?.newer_interview?.id || 0
+    await createPlanApi({
+      student_id: studentId.value,
+      job_code: targetJobCode.value || planDetail.value.job_code || null,
+      weekly_hours: Number(planDetail.value.weekly_hours) || weeklyHours.value,
+      ...(sessionId ? { interview_session_id: Number(sessionId) } : {}),
+    })
+    ElMessage.success('成长计划已重新生成')
+    await load()
+  } catch {
+    /* 错误提示由请求拦截器统一弹出 */
+  } finally {
+    updatingPlan.value = false
+  }
 }
 
 const regeneratePlan = async (plan) => {
@@ -1011,6 +1188,14 @@ watch(() => route.query.plan_id, async (v) => {
   const target = plans.value.find((p) => Number(p.id) === pid)
   if (target && expandedPlan.value !== target.id) await openPlan(target)
 })
+
+watch(() => route.query.interview_session_id, () => {
+  loadInterviewContext()
+})
+
+watch(() => route.query.job_code, (v, old) => {
+  if (String(v || '') !== String(old || '')) load()
+})
 </script>
 
 <style scoped>
@@ -1031,6 +1216,8 @@ watch(() => route.query.plan_id, async (v) => {
 .reminder { margin-bottom: 12px; }
 .reminder-actions { margin-top: 8px; }
 .from-interview-tip { margin-top: 8px; }
+.banner-sub { font-size: 13px; color: var(--warm-text-secondary); line-height: 1.7; margin-top: 2px; }
+.plan-sources { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0 6px; }
 .plan-create { padding: 0 0 10px; border-bottom: 1px solid var(--glass-border); margin-bottom: 4px; }
 .create-head { display: flex; align-items: center; gap: 10px; }
 .plan-create-label { color: var(--warm-text); font-weight: 600; font-size: 15px; }
@@ -1096,6 +1283,15 @@ watch(() => route.query.plan_id, async (v) => {
 .sync-flag { font-size: 13px; color: #3f9d5c; }
 .pending-sync-flag { font-size: 13px; color: #b88230; }
 .mastered-flag { font-size: 13px; color: var(--warm-text-muted); }
+.source-chip {
+  font-size: 12px;
+  color: #2f6fed;
+  border: 1px solid #c9dcff;
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 1.6;
+  background: #f4f8ff;
+}
 .task-toggle {
   border: 1px solid var(--glass-border, #e5e7eb);
   background: #fff;

@@ -9,7 +9,8 @@ describe('agentFormat', () => {
   })
 
   it('labels 与参数格式化', () => {
-    expect(toolLabel('run_match')).toBe('人岗匹配')
+    expect(toolLabel('run_match')).toBe('匹配并生成生涯规划')
+    expect(confirmDesc('run_match')).toContain('匹配结果与生涯规划')
     expect(toolLabel('unknown_tool')).toBe('处理请求')
     expect(routeLabel('/match?match_id=1')).toBe('生涯报告')
     expect(formatArgs({ job_keyword: 'Java', mode: 'general' })).toBe('岗位：Java ｜ 类型：综合面')
@@ -18,9 +19,12 @@ describe('agentFormat', () => {
   it('全流程新工具标签、确认描述与参数格式化', () => {
     expect(toolLabel('create_plan')).toBe('生成成长计划')
     expect(toolLabel('update_profile_from_text')).toBe('补充画像信息')
+    expect(toolLabel('remove_profile_skill')).toBe('移除画像技能')
     expect(toolLabel('create_profile_from_upload')).toBe('上传简历生成画像')
     expect(confirmDesc('create_plan')).toContain('成长计划')
     expect(confirmDesc('update_profile_from_text')).toContain('不改动五维与竞争力')
+    expect(confirmDesc('remove_profile_skill')).toContain('移除该技能')
+    expect(formatArgs({ skill: 'BI' })).toBe('技能：BI')
     const matrixDesc = confirmDesc('refresh_direction_matrix')
     expect(matrixDesc).toContain('方向推荐')
     expect(matrixDesc).not.toContain('本地')

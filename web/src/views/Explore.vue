@@ -425,7 +425,7 @@ const confirmAddPlan = async () => {
   }
   planDialog.loading = true
   try {
-    await createPlan({
+    const created = await createPlan({
       student_id: studentId.value,
       job_code: planDialog.row.job_code,
       weekly_hours: planDialog.weeklyHours,
@@ -433,7 +433,14 @@ const confirmAddPlan = async () => {
     })
     planDialog.visible = false
     ElMessage.success('已生成成长计划')
-    router.push({ path: '/plan', query: { student_id: studentId.value } })
+    router.push({
+      path: '/plan',
+      query: {
+        student_id: studentId.value,
+        ...(planDialog.row.job_code ? { job_code: planDialog.row.job_code } : {}),
+        ...(created?.id ? { plan_id: created.id } : {}),
+      },
+    })
   } finally {
     planDialog.loading = false
   }

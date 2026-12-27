@@ -187,6 +187,13 @@ def _agent_message_meta(conn: sqlite3.Connection) -> None:
     ensure_agent_tables(conn)
 
 
+def _plan_task_sources(conn: sqlite3.Connection) -> None:
+    """v11：成长计划生成依据与任务来源字段（报告/面试/匹配/探方向）。"""
+    from server.app.core.db import ensure_learning_tables
+
+    ensure_learning_tables(conn)
+
+
 # (version, name, apply_fn)：版本号严格递增，已应用的版本不会再执行
 MIGRATIONS: list[tuple[int, str, object]] = [
     (1, "baseline_all_tables", _baseline),
@@ -199,6 +206,7 @@ MIGRATIONS: list[tuple[int, str, object]] = [
     (8, "profile_remark_and_plan_lifecycle", _profile_remark_and_plan_lifecycle),
     (9, "agent_user_and_attachments", _agent_user_and_attachments),
     (10, "agent_message_meta", _agent_message_meta),
+    (11, "plan_task_sources", _plan_task_sources),
 ]
 
 

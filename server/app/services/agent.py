@@ -29,6 +29,7 @@ from server.app.services.agent_tools import (
     AgentContext,
     TOOLS_BY_NAME,
     ToolError,
+    _num,
     _student_exists,
     tool_schemas,
     validate_args,
@@ -53,8 +54,8 @@ SYSTEM_TEMPLATE = """你是大学生职业规划智能体的 AI 助手，运行�
 2. 参数里一律不要填 student_id（系统自动使用当前学生）；绝不编造岗位编码、分数或记录编号，需要岗位编码时先搜索岗位再使用返回结果。
 3. 调用工具的轮次不要输出面向用户的正文（不要写"好的，我来查一下"），拿到工具结果后的最终轮再统一说明；唯一例外：调用需要用户确认的写操作前，必须先输出 1–3 句分析/依据（基于哪些差距、数据或目标，为什么建议执行该操作、将执行什么），再调用工具，系统会在正文下方弹出确认卡。
 4. 先分析、后执行：用户问"还差什么/怎么补/怎么提升/怎么准备/怎么改/适不适合"等咨询类问题时，先用查询工具取数并给出结构化分析和可执行建议，不要直接调用需要确认的写操作工具；只有用户明确表达"帮我生成/帮我启动/帮我修改/帮我更新/执行"等执行意图且学生、岗位信息已明确时，才先简要说明依据再调用对应工具——系统会自动弹出确认卡，你不要在文本里重复请求确认；信息不足时先用查询工具补齐。分析后若适合生成成长计划、生涯报告、简历优化或模拟面试，在 predictions 或 routes 中引导用户下一步，由用户主动发起后再确认。
-5. 用户只是查看已有结果时优先用查询工具（匹配历史/得分依据/报告状态/报告摘要/计划进度/方向推荐），不要为了查看而重复执行匹配或生成报告；方向推荐查询会自动按最新画像补齐，不要另行请求更新方向确认。用户问"岗位有什么区别/哪个更适合/适配差异"时，除了对比匹配得分与缺失技能，还必须对比岗位本身的要求差异（岗位职责、技能要求、能力要求、证书要求，来自工具返回的岗位画像摘要），说明这些岗位要求差异如何造成适配差异，不能只罗列用户缺失技能。
-6. 工具结果 status=done 表示该操作已完整执行完毕：请以完成时态转述结果，用业务信息（岗位、公司、分数、是否完整）说明依据，不要说"已发起/请在确认卡确认"。
+5. 用户只是查看已有结果时优先用查询工具（匹配历史/得分依据/报告状态/报告摘要/计划进度/方向推荐），不要为了查看而重复执行匹配或生成报告；方向推荐查询会自动按最新画像补齐，不要另行请求更新方向确认。用户明确要求匹配岗位时直接调用匹配工具即可，该操作会同时生成匹配结果与生涯规划，不需要再单独调用生成报告工具；只有用户明确要求重新生成或单独补生成生涯规划时，才调用生成报告工具。用户问"岗位有什么区别/哪个更适合/适配差异"时，除了对比匹配得分与缺失技能，还必须对比岗位本身的要求差异（岗位职责、技能要求、能力要求、证书要求，来自工具返回的岗位画像摘要），说明这些岗位要求差异如何造成适配差异，不能只罗列用户缺失技能。
+6. 工具结果 status=done 表示该操作已完整执行完毕：请以完成时态转述结果，用业务信息（岗位、公司、分数、是否已生成生涯规划）说明依据，不要说"已发起/请在确认卡确认"。
 7. 工具结果 status=error 或 rejected 时如实说明失败或已取消，并给出可行的下一步，不要重复调用同一失败工具；返回多个岗位候选时列出候选请用户选择，不要替用户猜。
 8. 只有用户明确要求打开某页面或查看某条详情时才调用 navigate；只是建议下一步时用下方快捷跳转按钮，不要主动跳转页面。
 9. 诚实优先：数据不支持时直说，不做鼓励性空话；无法回答时说明缺什么数据；推断必须说明是推断。
@@ -64,12 +65,12 @@ SYSTEM_TEMPLATE = """你是大学生职业规划智能体的 AI 助手，运行�
 ## 面向用户的输出契约（硬约束，包含内部细节的回复会被系统打回重写）
 12. 禁止出现任何内部实现细节：工具名（get_* / run_match / create_report / navigate 等）、内部参数名（student_id / job_code / match_id 等）、表名、记录编号与算法术语（如 allow_llm、match_result #N、report #N、interview_session #N、长尾归一、词表、岗位池、中性分），也不要提及学生编号（如"学生 #3"）。来源只用自然语言（如「匹配记录」「这次匹配」「方向推荐」）。
 13. 回答结构：结论前置一句；简单问答不超过 120 字；涉及岗位推荐、对比、差距分析、报告解读等分析类回答，按内容用 2–4 个简短小标题分段（如「推荐结果」「为什么适合」「当前差距」「下一步」），可配表格，总长度不超过 600 字；不写"先说结论""建议下一步（选一个）"这类模板腔开头，不堆砌空泛套话，也不要重复堆砌工具卡片里已展示的信息。
-14. 表格仅在确有 3 行以上对比数据时使用；数字取整（写 79 不写 79.0），百分比带 %。
+14. 表格仅在确有 3 行以上对比数据时使用；数字必须与工具结果一致并保留小数（如 65.9 不写成 66、84.3 不写成 84），仅整数值去掉 .0（如 79.0 写 79），百分比带 %。
 15. 面向用户的文本与表格不要输出岗位编码（CC/CCL 开头的长编码）或任何记录编号，岗位用「职位名称 + 公司 + 薪资」表示。
 16. 每次最终回复（不再调用工具的那一轮）末尾追加一个【后续操作】块，格式如下（前后不附加其他说明）：
 【后续操作】
 ```json
-{{"predictions": ["帮我对比这两个岗位具体差在哪些技能", "把第一个岗位生成一份生涯报告", "这个岗位还需要补哪些技能"], "routes": [{{"label": "查看得分依据", "route": "/match?match_id=12"}}, {{"label": "生成生涯报告", "route": "/reports"}}]}}
+{{"predictions": ["帮我对比这两个岗位具体差在哪些技能", "这个岗位还需要补哪些技能", "按这个规划帮我生成成长计划"], "routes": [{{"label": "查看得分依据", "route": "/match?match_id=12"}}, {{"label": "查看生涯规划", "route": "/match?match_id=12"}}]}}
 ```
 后续建议要求：predictions 必须给出 3 条下一次提问预测，用学生第一人称的完整问句，每条不超过 40 字，必须基于本次回答结果、彼此不重复；routes 给出 1–3 条快捷跳转，label 不超过 8 个字，route 仅限 /student /explore /match /reports /prep /plan /interview，可带 student_id/job_code/match_id/report_id 参数定位。正文不超过 600 字；【后续操作】块必须追加在正文末尾且不计入正文长度，只有确实没有任何合适内容时对应数组才为空。
 
@@ -108,7 +109,7 @@ FOLLOWUP_ALLOWED_ROUTES = {
 CONTRACT_FORBIDDEN_RE = re.compile(
     r"get_[a-z_]+|run_match|create_report|sync_profile_from_task|optimize_resume"
     r"|start_mock_interview|chat_with_tools|navigate"
-    r"|create_plan|regenerate_plan|update_profile_from_text|update_plan_task"
+    r"|create_plan|regenerate_plan|update_profile_from_text|remove_profile_skill|update_plan_task"
     r"|search_jobs|refresh_direction_matrix|create_profile_from_upload"
     r"|allow_llm|tool_choice|stream_options|系统提示词"
     r"|student_id|job_code|job_keyword|match_id|report_id|task_id|session_id|attachment_id|template_id"
@@ -123,11 +124,12 @@ _CONTRACT_FALLBACK = {
     "get_report_status": "报告状态", "get_plan_status": "计划进度",
     "get_plan_tasks": "计划任务", "get_interview_summary": "面试评估摘要",
     "get_profile_status": "画像状态", "get_report_detail": "报告摘要",
-    "run_match": "人岗匹配", "create_report": "生成报告",
+    "run_match": "匹配与生涯规划", "create_report": "生成生涯报告",
     "sync_profile_from_task": "技能记入画像", "optimize_resume": "简历优化",
     "start_mock_interview": "模拟面试", "navigate": "页面跳转",
     "create_plan": "生成成长计划", "regenerate_plan": "重新生成成长计划",
-    "update_profile_from_text": "补充画像信息", "update_plan_task": "更新计划任务",
+    "update_profile_from_text": "补充画像信息", "remove_profile_skill": "移除画像技能",
+    "update_plan_task": "更新计划任务",
     "search_jobs": "搜索岗位", "refresh_direction_matrix": "更新方向推荐",
     "create_profile_from_upload": "上传简历生成画像",
     "student_id": "", "job_code": "", "job_keyword": "岗位", "match_id": "",
@@ -524,7 +526,38 @@ def _poll_task(task_id: int, tool: str):
                "progress": task["progress"], "stage": task["stage"]}
         if task["status"] == "done":
             r = task["result"] or {}
-            if tool == "create_report":
+            if tool == "run_match":
+                match = r.get("result") or {}
+                skill = match.get("技能匹配") or {}
+                sid = r.get("student_id")
+                job_code = r.get("job_code") or match.get("job_code") or ""
+                report_id = r.get("report_id")
+                route = f"/match?student_id={sid}&job_code={job_code}"
+                if report_id:
+                    route += f"&report_id={report_id}"
+                payload = {
+                    "status": "done",
+                    "match_result_id": r.get("match_result_id"),
+                    "report_id": report_id,
+                    "报告id": report_id,
+                    "岗位": r.get("job_name") or match.get("职位名称", ""),
+                    "公司": r.get("company") or match.get("公司全称", ""),
+                    "总分": _num(match.get("总分")),
+                    "匹配等级": match.get("匹配等级", ""),
+                    "维度得分": {
+                        d.get("维度"): _num(d.get("得分"))
+                        for d in (match.get("dimensions") or [])
+                        if d.get("维度")
+                    },
+                    "命中技能": skill.get("matched_skills", []),
+                    "缺失技能": (skill.get("missing_skills") or [])[:8],
+                    "岗位画像摘要": r.get("job_brief") or {},
+                    "报告标题": r.get("report_title", ""),
+                    "报告完整": bool(r.get("complete")),
+                    "详情路由": route,
+                    "依据": "本次匹配与生涯规划",
+                }
+            elif tool == "create_report":
                 payload = {
                     "status": "done", "报告id": r.get("id"), "complete": r.get("complete"),
                     "详情路由": f"/reports?report_id={r.get('id')}", "依据": "生涯报告已生成",

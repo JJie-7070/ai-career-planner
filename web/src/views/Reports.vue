@@ -19,15 +19,28 @@
           </el-alert>
           <div class="gen-inline">
             <div class="gen-inline-info">
-              <div class="gen-inline-title">基于当前匹配结果生成生涯规划</div>
+              <div class="gen-inline-title">
+                {{ generating ? '正在生成匹配结果与生涯规划' : '匹配后将自动生成生涯规划' }}
+              </div>
               <div class="gen-inline-sub">
-                {{ currentJobLabel || '请先在上方选择目标岗位并开始匹配' }}
+                {{ currentJobLabel || '请在上方选择目标岗位并点击「开始匹配」' }}
               </div>
             </div>
-            <el-button type="primary" :loading="generating" :disabled="!canGenerate" @click="generate">
-              生成生涯规划
-            </el-button>
+            <el-button
+              v-if="genError && !generating"
+              type="primary"
+              plain
+              :loading="generating"
+              @click="retryGenerate"
+            >重新生成</el-button>
           </div>
+          <el-alert
+            v-if="genError && !generating"
+            type="error"
+            :title="genError"
+            :closable="false"
+            class="prereq-hint"
+          />
           <ProgressSteps
             v-if="generating"
             :steps="genSteps"
@@ -234,9 +247,6 @@
               <span class="score-unit">分</span>
             </div>
             <el-tag :type="levelTag(matchAnalysis.匹配等级)" size="large">{{ matchAnalysis.匹配等级 }}</el-tag>
-            <el-tag :type="matchAnalysis.岗位画像已校准 ? 'success' : 'info'">
-              {{ matchAnalysis.岗位画像已校准 ? '岗位画像已人工核对' : '岗位画像为系统生成' }}
-            </el-tag>
             <span class="weight-line">
               各方面占比：
               <el-tag v-for="(w, k) in matchAnalysis.权重" :key="k" size="small" effect="plain" class="w-tag">
@@ -572,6 +582,7 @@ const jobCode = ref('')
 const jobOptions = ref([])
 const jobSearching = ref(false)
 const generating = ref(false)
+const genError = ref('')
 const items = ref([])
 const loadingList = ref(false)
 // 前置提醒（非阻塞）：无画像 / 未匹配 / 画像失效时在生成面板内联提示，不遮挡列表与详情
@@ -718,6 +729,7 @@ const syncEmbeddedReport = async () => {
 }
 // 合并页重新匹配后切回生成入口：旧报告仍保留在库中，避免与上方最新匹配结果同时展示造成重复
 const showGenerateEntry = () => {
+  genError.value = ''
   if (mode.value !== 'list') {
     mode.value = 'list'
     detail.value = null
@@ -729,7 +741,82 @@ const showGenerateEntry = () => {
     router.replace({ path: route.path, query: rest })
   }
 }
-defineExpose({ showGenerateEntry })
+const runGenerate = async ({ sid, code, mid, confirmExisting = false, successMsg = '生涯规划已生成' }) => {
+  if (!sid || !code || generating.value) return null
+  if (confirmExisting) {
+    try {
+      const existingList = await listReports(sid)
+      const existing = (existingList.items || []).find((r) => r.job_code === code)
+      if (existing) {
+        await ElMessageBox.confirm(
+          `该学生已有一份「${existing.职位名称 || code}」报告（${(existing.created_at || '').slice(0, 16)}），仍要生成新报告吗？`,
+          '已有同岗位报告',
+          { type: 'info', confirmButtonText: '仍要生成', cancelButtonText: '取消' }
+        )
+      }
+    } catch {
+      return null
+    }
+  }
+  generating.value = true
+  genError.value = ''
+  startGenProgress()
+  try {
+    const { task_id } = await createReport({
+      student_id: sid,
+      job_code: code,
+      match_result_id: Number(mid || props.matchResultId || 0) || undefined,
+    })
+    const data = await pollTask(task_id, onReportTaskUpdate)
+    ElMessage.success(successMsg)
+    setFlow({
+      student_id: sid,
+      job_code: code,
+      report_done: true,
+    })
+    setCurrentStudent(sid)
+    await fetchList()
+    await openDetail(data.id)
+    return data
+  } catch (err) {
+    genError.value = err?.message || '生涯规划生成失败，可重新匹配重试'
+    ElMessage.error(genError.value)
+    return null
+  } finally {
+    stopGenProgress()
+    generating.value = false
+  }
+}
+// 匹配完成后自动调用：同步内部学生/岗位并直接生成最新匹配对应的生涯规划
+const generateForMatch = async ({ studentId: sid, jobCode: code, matchResultId: mid = 0, jobName = '' }) => {
+  if (!sid || !code) return null
+  studentId.value = sid
+  jobCode.value = code
+  if (jobName) ensureJobOption(code, jobName)
+  mode.value = 'list'
+  detail.value = null
+  matchSnapshot.value = null
+  openPlanBasis.value = {}
+  genError.value = ''
+  return runGenerate({
+    sid,
+    code,
+    mid,
+    confirmExisting: false,
+    successMsg: '匹配结果与生涯规划已生成',
+  })
+}
+const retryGenerate = async () => {
+  if (!studentId.value || !jobCode.value) return null
+  return runGenerate({
+    sid: studentId.value,
+    code: jobCode.value,
+    mid: props.matchResultId,
+    confirmExisting: false,
+    successMsg: '匹配结果与生涯规划已生成',
+  })
+}
+defineExpose({ showGenerateEntry, generateForMatch })
 const report = computed(() => detail.value?.report || {})
 const matchAnalysis = computed(() => report.value.匹配分析 || {})
 const careerGoal = computed(() => report.value.职业目标与路径 || {})
@@ -808,7 +895,14 @@ const goInterview = () => {
 }
 const goPlan = () => {
   if (!detail.value) return
-  router.push({ path: '/plan', query: { student_id: detail.value.student_id } })
+  router.push({
+    path: '/plan',
+    query: {
+      student_id: detail.value.student_id,
+      ...(detail.value.job_code ? { job_code: detail.value.job_code } : {}),
+      from_report: 1,
+    },
+  })
 }
 
 const searchJobs = async (query) => {
@@ -906,43 +1000,13 @@ const generate = async () => {
     ElMessage.warning('请先生成画像并选择目标岗位')
     return
   }
-  try {
-    const existingList = await listReports(studentId.value)
-    const existing = (existingList.items || []).find((r) => r.job_code === jobCode.value)
-    if (existing) {
-      await ElMessageBox.confirm(
-        `该学生已有一份「${existing.职位名称 || jobCode.value}」报告（${(existing.created_at || '').slice(0, 16)}），仍要生成新报告吗？`,
-        '已有同岗位报告',
-        { type: 'info', confirmButtonText: '仍要生成', cancelButtonText: '取消' }
-      )
-    }
-  } catch {
-    return
-  }
-  generating.value = true
-  startGenProgress()
-  try {
-    const { task_id } = await createReport({
-      student_id: studentId.value,
-      job_code: jobCode.value,
-      match_result_id: Number(props.matchResultId || 0) || undefined,
-    })
-    const data = await pollTask(task_id, onReportTaskUpdate)
-    ElMessage.success('报告已生成')
-    setFlow({
-      student_id: studentId.value,
-      job_code: jobCode.value,
-      report_done: true,
-    })
-    setCurrentStudent(studentId.value)
-    await fetchList()
-    await openDetail(data.id)
-  } catch (err) {
-    ElMessage.error(err?.message || '报告生成失败')
-  } finally {
-    stopGenProgress()
-    generating.value = false
-  }
+  await runGenerate({
+    sid: studentId.value,
+    code: jobCode.value,
+    mid: props.matchResultId,
+    confirmExisting: true,
+    successMsg: '报告已生成',
+  })
 }
 
 const openDetail = async (id) => {

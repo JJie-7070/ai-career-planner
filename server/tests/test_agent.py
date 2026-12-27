@@ -106,12 +106,16 @@ class TestRegistry:
         from server.app.models.agent import FollowupsBlock
         from server.app.services.agent_tools import ToolSpec
 
-        assert TOOLS_BY_NAME["run_match"].capability == "read"
+        assert TOOLS_BY_NAME["run_match"].capability == "write"
+        assert TOOLS_BY_NAME["run_match"].requires_confirm is True
+        assert TOOLS_BY_NAME["run_match"].async_task is True
         assert TOOLS_BY_NAME["create_report"].capability == "write"
         assert TOOLS_BY_NAME["navigate"].capability == "navigate"
         assert TOOLS_BY_NAME["create_report"].async_task is True
         assert all(t.version for t in TOOLS_BY_NAME.values())
         # 写工具描述自动带"需用户确认"，不依赖手写文案
+        assert "需用户确认" in TOOLS_BY_NAME["run_match"].effective_description
+        assert "明确要求" in TOOLS_BY_NAME["run_match"].effective_description
         assert "需用户确认" in TOOLS_BY_NAME["create_report"].effective_description
         assert "明确要求" in TOOLS_BY_NAME["create_report"].effective_description
         assert "明确要求" in TOOLS_BY_NAME["create_plan"].effective_description
@@ -188,7 +192,7 @@ class TestConfirmGate:
 class TestGuardrails:
     def test_max_steps_fuse_and_self_correct_backfill(self, seeded_student, monkeypatch):
         def fake_chat(messages, tools, **kw):
-            return {"content": None, "tool_calls": [_tool_call("run_match", {"job_keyword": "不存在的岗位XYZ"})]}, {}
+            return {"content": None, "tool_calls": [_tool_call("get_match_detail", {"match_id": 999999})]}, {}
 
         _mock_stream(monkeypatch, fake_chat)
         sid = _new_session(seeded_student)
@@ -221,24 +225,55 @@ class TestGuardrails:
 
 class TestExecution:
     def test_run_match_student_id_injected(self, seeded_student, monkeypatch):
-        """学生 ID 缺省时由编排器注入当前学生（LLM 不猜主键）。"""
+        """匹配是确认式组合写工具：注入学生 ID，完成后返回匹配结果 + 生涯规划。"""
+        from server.app.services import agent_tools as at
+
+        def fake_chain(student_id, job, progress):
+            progress(10, "匹配完成")
+            result = at.run_match(student_id, job["职位编码"], None)
+            conn = get_conn()
+            try:
+                rid = at.save_match_result(conn, student_id, job["职位编码"], "single", result)
+            finally:
+                conn.close()
+            return {
+                "student_id": student_id,
+                "job_code": job["职位编码"],
+                "job_name": job["职位名称"],
+                "company": job.get("公司全称", ""),
+                "job_brief": at._job_profile_brief(job["职位编码"]),
+                "match_result_id": rid,
+                "result": result,
+                "report_id": 99,
+                "report_title": "测试生涯规划",
+                "complete": True,
+            }
+
+        monkeypatch.setattr(at, "_match_and_plan_chain", fake_chain)
         round_counter = {"n": 0}
 
         def fake_chat(messages, tools, **kw):
             round_counter["n"] += 1
             if round_counter["n"] == 1:
                 return {"content": None, "tool_calls": [_tool_call("run_match", {"job_code": "CC_JAVA"})]}, {}
-            return {"content": "匹配完成。", "tool_calls": []}, {}
+            return {"content": "匹配与生涯规划已完成。", "tool_calls": []}, {}
 
         _mock_stream(monkeypatch, fake_chat)
         sid = _new_session(seeded_student)
         _add_user_message(sid, "帮我匹配 Java 岗")
-        events = list(drive_session(sid))
+        events1 = list(drive_session(sid))
+        assert any(e["type"] == "need_confirmation" and e["tool"] == "run_match" for e in events1)
+        assert agent_mod._load_session(sid)["status"] == "awaiting_confirm"
+
+        events = list(drive_session(sid, approved_pending=True))
         dones = [e for e in events if e["type"] == "tool_done" and e["tool"] == "run_match"]
         assert dones and dones[0]["payload"]["status"] == "done"
         assert dones[0]["payload"]["match_result_id"] > 0
-        assert dones[0]["payload"]["依据"] == "本次匹配结果"
-        assert dones[0]["display"] == "silent"  # 信息类结果不再推卡片，由最终回答统一呈现
+        assert dones[0]["payload"]["report_id"] == 99
+        assert dones[0]["payload"]["报告id"] == 99
+        assert dones[0]["payload"]["依据"] == "本次匹配与生涯规划"
+        assert dones[0]["display"] == "card"
+        assert "report_id=99" in dones[0]["payload"]["详情路由"]
         brief = dones[0]["payload"]["岗位画像摘要"]
         assert brief["岗位"] == "Java工程师" and "岗位技能要求" in brief and "岗位职责摘要" in brief
 
@@ -249,14 +284,14 @@ class TestExecution:
         def fake_chat(messages, tools, **kw):
             round_counter["n"] += 1
             if round_counter["n"] == 1:
-                return {"content": None, "tool_calls": [_tool_call("run_match", {"job_keyword": "不存在岗位XYZ"})]}, {}
-            return {"content": "没有找到对应岗位。", "tool_calls": []}, {}
+                return {"content": None, "tool_calls": [_tool_call("get_match_detail", {"match_id": 999999})]}, {}
+            return {"content": "没有找到对应记录。", "tool_calls": []}, {}
 
         _mock_stream(monkeypatch, fake_chat)
         sid = _new_session(seeded_student)
-        _add_user_message(sid, "匹配一下")
+        _add_user_message(sid, "查看得分依据")
         events = list(drive_session(sid))
-        dones = [e for e in events if e["type"] == "tool_done" and e["tool"] == "run_match"]
+        dones = [e for e in events if e["type"] == "tool_done" and e["tool"] == "get_match_detail"]
         assert dones and dones[0]["payload"]["status"] == "error"
         assert any(e["type"] == "tool_start" for e in events)
 
@@ -663,7 +698,7 @@ class TestOutputContract:
 
         assert TOOLS_BY_NAME["get_match_detail"].display == "silent"
         assert TOOLS_BY_NAME["get_direction_top"].display == "silent"
-        assert TOOLS_BY_NAME["run_match"].display == "silent"
+        assert TOOLS_BY_NAME["run_match"].display == "card"
         assert TOOLS_BY_NAME["create_report"].display == "card"
         assert TOOLS_BY_NAME["optimize_resume"].display == "card"
 

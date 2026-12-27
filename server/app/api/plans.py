@@ -9,6 +9,7 @@ from server.app.core.errors import service_error
 from server.app.core.ownership import assert_student_access
 from server.app.services.learning_plan import (
     add_task,
+    append_interview_tasks,
     create_plan,
     delete_plan,
     delete_task,
@@ -32,6 +33,14 @@ class PlanCreateRequest(BaseModel):
     weekly_hours: int = Field(ge=1, le=40, description="每周可投入小时数（计划校准参数）")
     weak_skills: list[str] | None = Field(default=None, description="面试薄弱技能（缺省时读最近模拟面试评估）")
     extra_skills: list[str] | None = Field(default=None, description="探方向缺失技能（显式加入计划）")
+    interview_session_id: int | None = Field(default=None, description="指定本场已完成面试评估作为薄弱技能来源")
+
+
+class InterviewAppendRequest(BaseModel):
+    """把指定场次面试的薄弱技能追加到当前计划。"""
+
+    interview_session_id: int
+    weak_skills: list[str] | None = Field(default=None, description="显式指定薄弱技能（缺省读该场面试评估）")
 
 
 class TaskAddRequest(BaseModel):
@@ -80,7 +89,12 @@ def create(req: PlanCreateRequest, user: dict | None = Depends(get_optional_user
     assert_student_access(req.student_id, user)
     try:
         return create_plan(
-            req.student_id, req.job_code, req.weekly_hours, req.weak_skills, req.extra_skills
+            req.student_id,
+            req.job_code,
+            req.weekly_hours,
+            req.weak_skills,
+            req.extra_skills,
+            req.interview_session_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -114,6 +128,25 @@ def patch_plan(
     if updated is None:
         raise HTTPException(status_code=404, detail=f"学习计划不存在：{plan_id}")
     return updated
+
+
+@router.post("/{plan_id}/tasks/from-interview")
+def append_from_interview(
+    plan_id: int,
+    req: InterviewAppendRequest,
+    user: dict | None = Depends(get_optional_user),
+) -> dict:
+    """把指定场次面试的薄弱技能追加到当前计划（保留进度，不归档计划）。"""
+    plan = _assert_plan_access(plan_id, user)
+    _assert_plan_active(plan)
+    try:
+        return append_interview_tasks(
+            plan_id, req.interview_session_id, req.weak_skills
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:  # noqa: BLE001 LLM 运行时失败
+        raise service_error("追加面试任务失败", exc)
 
 
 @router.post("/{plan_id}/tasks")

@@ -11,12 +11,6 @@
           <el-descriptions-item label="人员规模">{{ detail.人员规模 || '-' }}</el-descriptions-item>
         </el-descriptions>
 
-        <div class="calib-row">
-          <el-tag :type="detail.is_calibrated ? 'success' : 'info'">
-            {{ detail.is_calibrated ? (softFilled === 5 ? '已人工核对' : '技能与证书已人工核对 · 软能力待补充') : '系统自动生成' }}
-          </el-tag>
-        </div>
-
         <h4 class="sec-title">专业技能要求</h4>
         <div class="tags">
           <el-tag v-for="s in portrait.专业技能 || []" :key="s" type="primary" effect="plain">{{ s }}</el-tag>
@@ -69,10 +63,6 @@ const SOFT_DIMS = ['创新能力', '学习能力', '抗压能力', '沟通能力
 const abilities = computed(() =>
   SOFT_DIMS.map((k) => [k, portrait.value[k]]).filter(([, text]) => text)
 )
-// 校准口径诚实化：JD 未明确说明的软能力维度不视作已校准，避免「已人工校准」被误解为五维齐全
-const softFilled = computed(
-  () => SOFT_DIMS.filter((k) => portrait.value[k] && !String(portrait.value[k]).includes('未明确')).length
-)
 
 watch(
   [visible, () => props.jobCode],
@@ -91,7 +81,6 @@ watch(
 </script>
 
 <style scoped>
-.calib-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
 .sec-title { margin: 16px 0 8px; color: var(--warm-text); font-weight: 600; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .mt { margin-top: 12px; }

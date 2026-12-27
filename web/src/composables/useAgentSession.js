@@ -6,6 +6,7 @@ import { ref } from 'vue'
 // sessionAction   —— 侧边栏 → AgentPanel 的操作指令（switch/new），AgentPanel 消费后置 null
 // sessionsVersion —— 会话列表变更计数，侧边栏 watch 它重拉列表
 export const activeSessionId = ref(null)
+export const activeSessionTitle = ref('')
 
 export const sessionAction = ref(null)
 let actionSeq = 0

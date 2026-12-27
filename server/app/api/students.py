@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from server.app.core.auth import get_optional_user
 from server.app.core.ownership import assert_owner, assert_student_access
+from server.app.services.learning_plan import remove_profile_skill
 from server.app.models.student import StudentFormInput
 from server.app.services.resume_parser import ResumeParseError, parse_resume
 from server.app.services.students import extract_from_form, extract_from_resume_text
@@ -267,6 +268,26 @@ class StudentRemarkRequest(BaseModel):
     """档案备注：用于区分同一账号下的多份画像档案。"""
 
     remark: str = Field(default="", max_length=40)
+
+
+class StudentSkillRemoveRequest(BaseModel):
+    """定向移除画像技能：skill 可传技能名或完整技能条目。"""
+
+    skill: str = Field(min_length=1, max_length=80)
+
+
+@router.post("/{student_id}/skills/remove")
+def remove_student_skill(
+    student_id: int,
+    req: StudentSkillRemoveRequest,
+    user: dict | None = Depends(get_optional_user),
+) -> dict:
+    """从画像移除指定技能：归档旧画像、恢复关联任务未记入状态并刷新当前岗位匹配。"""
+    assert_student_access(student_id, user)
+    try:
+        return remove_profile_skill(student_id, req.skill)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.patch("/{student_id}/remark")

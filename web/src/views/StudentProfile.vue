@@ -149,8 +149,10 @@
                 :key="s"
                 :type="isPlanSkill(s) ? 'success' : 'primary'"
                 effect="plain"
-                :class="{ 'plan-skill-tag': isPlanSkill(s) }"
-                :title="isPlanSkill(s) ? `${s}（通过成长计划加入）` : s"
+                closable
+                :class="{ 'plan-skill-tag': isPlanSkill(s), 'skill-tag': true }"
+                :title="isPlanSkill(s) ? `${s}（通过成长计划加入，可点 × 移除）` : `${s}（可点 × 移除）`"
+                @close="onRemoveSkill(s)"
               >
                 {{ s.length > 24 ? s.slice(0, 24) + '…' : s }}
               </el-tag>
@@ -330,6 +332,7 @@ import {
   deleteStudent,
   reuploadResume,
   updateStudentRemark,
+  removeStudentSkill,
 } from '../api'
 import RadarChart from '../components/RadarChart.vue'
 import ProgressSteps from '../components/ProgressSteps.vue'
@@ -389,6 +392,31 @@ const form = reactive({
 
 const profile = computed(() => result.value?.profile || {})
 const isPlanSkill = (s) => String(s || '').includes('计划确认掌握')
+const removingSkill = ref('')
+const onRemoveSkill = async (s) => {
+  if (removingSkill.value) return
+  const name = String(s || '').split('：')[0].split(':')[0].trim()
+  const planTip = isPlanSkill(s)
+    ? '关联的成长计划任务会恢复为未记入，之后可重新记入；'
+    : ''
+  try {
+    await ElMessageBox.confirm(
+      `将从画像中移除技能「${name}」。${planTip}旧画像会存档，并刷新当前岗位匹配结果。确定继续？`,
+      '移除技能',
+      { type: 'warning', confirmButtonText: '移除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  removingSkill.value = s
+  try {
+    const res = await removeStudentSkill(result.value.student_id, s)
+    await viewStudentProfile(result.value.student_id, false)
+    ElMessage.success(res.提示 || `已移除技能「${name}」`)
+  } finally {
+    removingSkill.value = ''
+  }
+}
 
 // 五维强度雷达（强/中/弱 → 示意分值）
 const levelScore = { 强: 90, 中: 60, 弱: 30 }
@@ -721,6 +749,9 @@ const viewStudentProfile = async (id, resetFlow = true) => {
   color: #3f9d5c;
   background: #ffffff;
 }
+.skill-tag :deep(.el-tag__close) { display: none; }
+.skill-tag:hover :deep(.el-tag__close),
+.plan-skill-tag :deep(.el-tag__close) { display: inline-flex; }
 .plain-list { padding-left: 20px; color: var(--warm-text-secondary); line-height: 1.8; }
 .score-box { display: flex; justify-content: space-around; padding: 8px 0; }
 .score-item { text-align: center; }

@@ -16,7 +16,7 @@ export const TOOL_LABELS = {
   get_direction_top: '方向推荐',
   get_match_detail: '查询得分依据',
   get_interview_summary: '查询面试评估',
-  run_match: '人岗匹配',
+  run_match: '匹配并生成生涯规划',
   create_report: '生成生涯报告',
   sync_profile_from_task: '技能记入画像',
   optimize_resume: '简历优化',
@@ -24,6 +24,7 @@ export const TOOL_LABELS = {
   navigate: '页面跳转',
   create_profile_from_upload: '上传简历生成画像',
   update_profile_from_text: '补充画像信息',
+  remove_profile_skill: '移除画像技能',
   create_plan: '生成成长计划',
   regenerate_plan: '重新生成成长计划',
   update_plan_task: '更新计划任务',
@@ -48,11 +49,13 @@ export const confirmName = (tool) => toolLabel(tool)
 
 // 确认卡面向用户的业务描述：不展示后端工具描述中的内部术语与统一消耗提示
 export const CONFIRM_DESCS = {
-  create_report: '生成一份生涯报告（约 1 分钟，将消耗一次 AI 生成）',
+  run_match: '执行岗位匹配并自动生成匹配结果与生涯规划（约 1 分钟，将消耗一次 AI 生成）',
+  create_report: '单独生成或重新生成一份生涯报告/生涯规划（约 1 分钟，将消耗一次 AI 生成）',
   optimize_resume: '按所选岗位与模板改写简历并生成新文件（将消耗一次 AI 生成）',
   start_mock_interview: '创建一场模拟面试并进入面试页',
   sync_profile_from_task: '把任务技能记入画像并更新当前岗位匹配结果（画像更新不调用 AI）',
   update_profile_from_text: '把这段补充信息抽取为画像事实并更新画像（将消耗一次 AI 生成，不改动五维与竞争力）',
+  remove_profile_skill: '从画像移除该技能并刷新当前岗位匹配（不调用 AI；关联成长计划任务恢复为未记入）',
   create_plan: '生成一份成长计划（约 10-20 秒，将消耗一次 AI 生成；同岗位现有当前计划会转为旧计划）',
   regenerate_plan: '重新生成成长计划（将消耗一次 AI 生成；旧同岗位计划会转为旧计划）',
   update_plan_task: '修改成长计划任务（不调用 AI，不自动同步画像）',
@@ -76,6 +79,10 @@ export const formatArgs = (args) => {
   if (args?.text) {
     const t = String(args.text).trim()
     parts.push(`补充内容：${t.length > 40 ? t.slice(0, 40) + '…' : t}`)
+  }
+  if (args?.skill) {
+    const s = String(args.skill).trim()
+    parts.push(`技能：${s.length > 24 ? s.slice(0, 24) + '…' : s}`)
   }
   if (args?.status) parts.push(`状态：${args.status === 'done' ? '标记完成' : '改回未完成'}`)
   return parts.join(' ｜ ')
@@ -122,9 +129,11 @@ export const cleanCode = (t) =>
     .replace(/get_interview_summary/g, '面试评估')
     .replace(/get_profile_status/g, '画像状态')
     .replace(/get_report_detail/g, '报告摘要')
+    .replace(/run_match/g, '匹配与生涯规划')
     .replace(/create_plan/g, '生成成长计划')
     .replace(/regenerate_plan/g, '重新生成成长计划')
     .replace(/update_profile_from_text/g, '补充画像信息')
+    .replace(/remove_profile_skill/g, '移除画像技能')
     .replace(/update_plan_task/g, '更新计划任务')
     .replace(/refresh_direction_matrix/g, '更新方向推荐')
     .replace(/create_profile_from_upload/g, '上传简历生成画像')

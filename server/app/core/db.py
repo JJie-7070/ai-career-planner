@@ -286,6 +286,7 @@ CREATE TABLE IF NOT EXISTS learning_plans (
     weekly_hours INTEGER DEFAULT 0,
     status TEXT DEFAULT 'active',
     based_on_profile_at TEXT DEFAULT '',
+    seed_sources TEXT DEFAULT '[]',
     archived_at TEXT DEFAULT '',
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     updated_at TEXT DEFAULT (datetime('now', 'localtime'))
@@ -307,6 +308,9 @@ CREATE TABLE IF NOT EXISTS learning_tasks (
     sort INTEGER DEFAULT 0,
     skill_tags TEXT DEFAULT '[]',
     synced_at TEXT DEFAULT '',
+    source_type TEXT DEFAULT '',
+    source_ref_id INTEGER DEFAULT 0,
+    source_skill TEXT DEFAULT '',
     created_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_lt_plan ON learning_tasks(plan_id);
@@ -340,9 +344,17 @@ def ensure_learning_tables(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE learning_tasks ADD COLUMN estimated_weeks REAL DEFAULT 0")
     if "acceptance_items" not in cols:
         conn.execute("ALTER TABLE learning_tasks ADD COLUMN acceptance_items TEXT DEFAULT ''")
+    if "source_type" not in cols:
+        conn.execute("ALTER TABLE learning_tasks ADD COLUMN source_type TEXT DEFAULT ''")
+    if "source_ref_id" not in cols:
+        conn.execute("ALTER TABLE learning_tasks ADD COLUMN source_ref_id INTEGER DEFAULT 0")
+    if "source_skill" not in cols:
+        conn.execute("ALTER TABLE learning_tasks ADD COLUMN source_skill TEXT DEFAULT ''")
     plan_cols = {r[1] for r in conn.execute("PRAGMA table_info(learning_plans)")}
     if "based_on_profile_at" not in plan_cols:
         conn.execute("ALTER TABLE learning_plans ADD COLUMN based_on_profile_at TEXT DEFAULT ''")
+    if "seed_sources" not in plan_cols:
+        conn.execute("ALTER TABLE learning_plans ADD COLUMN seed_sources TEXT DEFAULT '[]'")
     if "archived_at" not in plan_cols:
         conn.execute("ALTER TABLE learning_plans ADD COLUMN archived_at TEXT DEFAULT ''")
     history_cols = {r[1] for r in conn.execute("PRAGMA table_info(profile_history)")}

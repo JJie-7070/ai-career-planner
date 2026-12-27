@@ -1269,15 +1269,17 @@ def list_sessions(student_id: int) -> list[dict]:
     return items
 
 
-def latest_weak_skills(student_id: int, job_code: str | None = None) -> list[str]:
-    """最近一次已完成面试的薄弱技能（标准化后；供成长计划播种读取）。"""
+def latest_weak_skills_with_meta(
+    student_id: int, job_code: str | None = None
+) -> tuple[list[str], dict | None]:
+    """最近一次已完成面试的薄弱技能 + 场次元数据（供计划来源留痕）。"""
     if not job_code:
-        return []
+        return [], None
     conn = get_conn()
     try:
         ensure_interview_tables(conn)
         row = conn.execute(
-            "SELECT overall_json FROM interview_sessions"
+            "SELECT id, overall_json, ended_at, created_at FROM interview_sessions"
             " WHERE student_id = ? AND job_code = ? AND status = 'finished' AND overall_json != ''"
             " ORDER BY id DESC LIMIT 1",
             (int(student_id), job_code),
@@ -1285,9 +1287,39 @@ def latest_weak_skills(student_id: int, job_code: str | None = None) -> list[str
     finally:
         conn.close()
     if row is None:
-        return []
-    data = _safe_json(row["overall_json"], {})
-    return [str(s) for s in (data.get("weak_skills") or []) if str(s).strip()]
+        return [], None
+    data = _safe_json(row["overall_json"], {}) or {}
+    skills = [str(s) for s in (data.get("weak_skills") or []) if str(s).strip()]
+    meta = {
+        "id": int(row["id"]),
+        "time": row["ended_at"] or row["created_at"] or "",
+    }
+    return skills, meta
+
+
+def latest_weak_skills(student_id: int, job_code: str | None = None) -> list[str]:
+    """最近一次已完成面试的薄弱技能（标准化后；供成长计划播种读取）。"""
+    skills, _ = latest_weak_skills_with_meta(student_id, job_code)
+    return skills
+
+
+def session_weak_skills(session_id: int, student_id: int) -> dict:
+    """按场次读取已完成面试的薄弱技能与待归类项（校验归属与完成状态）。"""
+    session = _require_owned(session_id, student_id)
+    if session.get("status") != "finished" or not (session.get("overall_json") or "").strip():
+        raise InterviewError("面试尚未完成评估，无法加入成长计划")
+    data = _safe_json(session.get("overall_json"), {}) or {}
+    return {
+        "session_id": int(session["id"]),
+        "student_id": int(session["student_id"]),
+        "job_code": session.get("job_code") or "",
+        "weak_skills": [str(s) for s in (data.get("weak_skills") or []) if str(s).strip()],
+        "weak_skills_unmapped": [
+            str(s) for s in (data.get("weak_skills_unmapped") or []) if str(s).strip()
+        ],
+        "overall_score": data.get("overall_score"),
+        "time": session.get("ended_at") or session.get("created_at") or "",
+    }
 
 
 def delete_session(session_id: int, student_id: int) -> dict:
