@@ -375,6 +375,7 @@ CREATE TABLE IF NOT EXISTS agent_messages (
     tool_name TEXT DEFAULT '',
     tool_args TEXT DEFAULT '',
     tool_result TEXT DEFAULT '',
+    meta_json TEXT DEFAULT '',
     created_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_am_session ON agent_messages(session_id, id);
@@ -414,6 +415,9 @@ def ensure_agent_tables(conn: sqlite3.Connection) -> None:
     for name, ddl in _AGENT_SESSION_MIGRATIONS:
         if name not in cols:
             conn.execute(f"ALTER TABLE agent_sessions ADD COLUMN {name} {ddl}")
+    msg_cols = {r[1] for r in conn.execute("PRAGMA table_info(agent_messages)")}
+    if "meta_json" not in msg_cols:
+        conn.execute("ALTER TABLE agent_messages ADD COLUMN meta_json TEXT DEFAULT ''")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_as_user ON agent_sessions(user_id, updated_at)"
     )

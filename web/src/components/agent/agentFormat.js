@@ -56,7 +56,7 @@ export const CONFIRM_DESCS = {
   create_plan: '生成一份成长计划（约 10-20 秒，将消耗一次 AI 生成；同岗位现有当前计划会转为旧计划）',
   regenerate_plan: '重新生成成长计划（将消耗一次 AI 生成；旧同岗位计划会转为旧计划）',
   update_plan_task: '修改成长计划任务（不调用 AI，不自动同步画像）',
-  refresh_direction_matrix: '重新计算方向推荐（纯本地计算，不调用 AI，可能需要几秒）',
+  refresh_direction_matrix: '根据最新画像重新计算方向推荐（约几秒）',
 }
 export const confirmDesc = (tool) => CONFIRM_DESCS[tool] || '确认执行该操作'
 

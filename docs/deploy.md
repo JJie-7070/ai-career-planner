@@ -12,6 +12,7 @@
 | Node.js | 20+（本机实测 24.x） |
 | Docker | Docker Engine 24+ / Docker Desktop，含 Compose v2（`env_file required:false` 需 Compose ≥ v2.24，本机实测 v5.1.3） |
 | 运行数据 | `data/app.db`（数据库，约 92MB），`outputs/skill_lexicon.csv`（技能词表），`docs/knowledge/`（知识库） |
+| PDF 导出 | 简历优化 PDF 依赖 LibreOffice headless 与中文字体；后端镜像已内置，本地开发环境需自行安装 LibreOffice（或通过 Docker Compose 验证 PDF） |
 | 密钥 | 复制 `.env.example` 为 `.env`，填入自己的 `DEEPSEEK_API_KEY` / `DASHSCOPE_API_KEY`；使用登录账号、实时语音通话或多 worker 部署时必须配置固定的 `APP_SECRET`（用于签发登录访问令牌与短期通话票据，未配置时进程内临时生成，重启或跨进程会失效，旧登录状态需重新登录） |
 
 > 没有任何密钥时：确定性接口（岗位画像、历史匹配、群体洞察、成长计划查询等）可正常使用；依赖 LLM 的接口（Agent 对话、生涯报告生成、简历优化、模拟面试评估等）会报错提示。
@@ -52,7 +53,7 @@ python scripts/extend_skill_lexicon.py
 
 ```
 deploy/
-├── Dockerfile.backend   # python:3.11-slim + requirements.txt（运行时依赖，不含密钥）
+├── Dockerfile.backend   # python:3.11-slim + LibreOffice（简历 PDF 导出）+ requirements.txt（不含密钥）
 ├── Dockerfile.web       # node:20-alpine 构建 + nginx:1.27-alpine 托管
 ├── nginx.conf           # 静态托管 + /api 反代（关闭缓冲支持 SSE，支持 WebSocket 升级）
 └── docker-compose.yml   # backend + web 编排，端口 8080→80
@@ -165,3 +166,5 @@ docker compose -f deploy/docker-compose.yml restart backend
 | Windows 下 `docker compose build` 报 `x-docker-expose-session-sharedkey ... non-printable` | Docker Desktop Buildx 临时异常：改用传统构建器 `$env:DOCKER_BUILDKIT='0'; docker compose -f deploy/docker-compose.yml build`，或重启 Docker Desktop 后重试 |
 | 修改词表/知识库后不生效 | 词表有进程内缓存：重启 backend 容器；知识库需重跑 `scripts/rebuild_rag_index.py` 重建索引 |
 | 无密钥时 Agent/报告等功能报错 | 预期行为：复制 `.env.example` 为 `.env` 填入自己的密钥后重启容器 |
+| 简历优化后只有 Word、PDF 生成失败 | 确认运行环境存在 LibreOffice 与中文字体（Docker 镜像已内置；本地开发需安装 LibreOffice 或设置 `SOFFICE_BIN`）；页面可点击“生成并下载 PDF”重试，失败不影响 Word 下载 |
+| PDF 中文乱码或空白 | 确认已安装 `fonts-noto-cjk`（Docker 镜像已内置）；本地开发环境需安装中文字体后重启后端 |

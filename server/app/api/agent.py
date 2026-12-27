@@ -307,10 +307,12 @@ def session_history(
     if session is None:
         raise HTTPException(status_code=404, detail=f"会话不存在：{session_id}")
     _assert_session_owner(session, student_id, user)
+    from server.app.services.agent_tools import TOOLS_BY_NAME
+
     conn = get_conn()
     try:
         rows = conn.execute(
-            "SELECT role, content, tool_name, tool_args, tool_result FROM agent_messages"
+            "SELECT role, content, tool_name, tool_args, tool_result, meta_json FROM agent_messages"
             " WHERE session_id = ? ORDER BY id",
             (session_id,),
         ).fetchall()
@@ -321,10 +323,37 @@ def session_history(
         item = {"role": r["role"], "content": r["content"]}
         if r["role"] == "assistant" and r["tool_args"]:
             item["tool_calls"] = json.loads(r["tool_args"])
+        if r["role"] == "assistant" and not r["tool_args"] and r["meta_json"]:
+            try:
+                meta = json.loads(r["meta_json"])
+                if isinstance(meta, dict):
+                    item["meta"] = meta
+            except (ValueError, TypeError):
+                pass
         if r["role"] == "tool":
             tj = json.loads(r["tool_result"] or "{}")
             item["tool_name"] = r["tool_name"]
-            item["payload"] = tj.get("content", "")
+            raw_content = tj.get("content", "")
+            payload = None
+            candidates = [raw_content]
+            if isinstance(raw_content, str) and "\n" in raw_content:
+                candidates.append(raw_content.split("\n", 1)[-1])
+            for text in candidates:
+                try:
+                    parsed = json.loads(text)
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(parsed, dict):
+                    payload = parsed
+                    break
+            item["payload"] = payload if payload is not None else raw_content
+            spec = TOOLS_BY_NAME.get(r["tool_name"])
+            if r["tool_name"] == "create_profile_from_upload":
+                item["card_type"], item["display"] = "profile", "card"
+            elif spec is not None:
+                item["card_type"], item["display"] = spec.card_type, spec.display
+            else:
+                item["card_type"], item["display"] = "", "silent"
         messages.append(item)
     first_user = next((r["content"] for r in rows if r["role"] == "user"), "")
     data = {"session": session, "messages": messages, "title": _display_title(first_user, session.get("title"))}

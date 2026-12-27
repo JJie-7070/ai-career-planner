@@ -3,13 +3,16 @@
 
 import io
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from docx import Document
 
 from server.app.core.db import get_conn
 from server.app.models.resume import ResumeRewriteItem, ResumeRewritePlan, ResumeSuggestion
-from server.app.services import resume_skill, resume_store
+from server.app.services import resume_pdf, resume_skill, resume_store
+from server.app.services.resume_pdf import PdfConvertError
 from server.app.services.resume_skill import (
     parse_resume_text,
     render_resume_docx,
@@ -366,6 +369,166 @@ Next.js
 证书与荣誉
 大学英语六级 CET-6（562 分）
 """
+
+
+class TestPdfExport:
+    @staticmethod
+    def _write_fake_pdf(docx_path, pdf_path):
+        Path(pdf_path).write_bytes(b"%PDF-1.4\nfake-pdf")
+        return Path(pdf_path)
+
+    def test_convert_docx_to_pdf_invokes_soffice_and_checks_magic(self, tmp_path, monkeypatch):
+        docx_path = tmp_path / "demo.docx"
+        docx_path.write_bytes(b"fake-docx")
+        pdf_path = tmp_path / "demo.pdf"
+
+        def fake_run(cmd, **kwargs):
+            outdir = Path(cmd[cmd.index("--outdir") + 1])
+            src = Path(cmd[-1])
+            (outdir / f"{src.stem}.pdf").write_bytes(b"%PDF-1.4\nok")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(resume_pdf, "find_soffice", lambda: "soffice")
+        monkeypatch.setattr(resume_pdf.subprocess, "run", fake_run)
+        result = resume_pdf.convert_docx_to_pdf(docx_path, pdf_path)
+        assert result == pdf_path
+        assert pdf_path.read_bytes().startswith(b"%PDF-")
+
+    def test_convert_raises_when_soffice_missing(self, tmp_path, monkeypatch):
+        docx_path = tmp_path / "demo.docx"
+        docx_path.write_bytes(b"fake-docx")
+        monkeypatch.setattr(resume_pdf, "find_soffice", lambda: None)
+        with pytest.raises(PdfConvertError, match="LibreOffice"):
+            resume_pdf.convert_docx_to_pdf(docx_path, tmp_path / "demo.pdf")
+
+    def test_optimize_task_generates_pdf(self, skill_env, monkeypatch):
+        student_id = _seed_student_and_job()
+        staged = stage_resume_file("resume.docx", b"fake-docx-bytes")
+        commit_resume_upload(student_id, staged, "resume.docx", RESUME_TEXT)
+        plan = ResumeRewritePlan(rewrites=[ResumeRewriteItem(
+            item_id="projects.0.bullets.0",
+            rewritten="负责校园二手交易平台后端接口开发",
+            source_quotes=["负责后端接口开发"],
+        )])
+        monkeypatch.setattr(resume_skill, "chat_json", lambda *a, **kw: (plan, {}))
+        monkeypatch.setattr(resume_skill, "convert_docx_to_pdf", self._write_fake_pdf)
+        result = run_optimize_task(student_id, "CC_JAVA", "tech")
+        assert result["pdf_status"] == "ready"
+        assert result["pdf_available"] is True
+        doc = get_resume_document(result["document_id"])
+        assert doc["pdf_status"] == "ready"
+        assert doc["pdf_available"] is True
+        pdf_file = abs_path(doc["pdf_path"])
+        assert pdf_file.exists() and pdf_file.read_bytes().startswith(b"%PDF-")
+
+    def test_pdf_failure_keeps_docx_and_retry(self, skill_env, monkeypatch):
+        from fastapi.testclient import TestClient
+        from server.app.main import app
+
+        student_id = _seed_student_and_job()
+        staged = stage_resume_file("resume.docx", b"fake-docx-bytes")
+        commit_resume_upload(student_id, staged, "resume.docx", RESUME_TEXT)
+        plan = ResumeRewritePlan(rewrites=[])
+        monkeypatch.setattr(resume_skill, "chat_json", lambda *a, **kw: (plan, {}))
+
+        def fail_convert(*a, **kw):
+            raise PdfConvertError("当前环境未安装 LibreOffice")
+
+        monkeypatch.setattr(resume_skill, "convert_docx_to_pdf", fail_convert)
+        result = run_optimize_task(student_id, "CC_JAVA", "tech")
+        assert result["pdf_status"] == "failed"
+        assert result["pdf_available"] is False
+        doc = get_resume_document(result["document_id"])
+        assert doc["pdf_status"] == "failed"
+        assert "LibreOffice" in doc["pdf_error"]
+        assert abs_path(doc["output_path"]).exists()
+
+        client = TestClient(app)
+        r_missing = client.get(
+            f"/api/resumes/documents/{doc['id']}/download",
+            params={"student_id": student_id, "format": "pdf"},
+        )
+        assert r_missing.status_code == 404
+        r_docx = client.get(
+            f"/api/resumes/documents/{doc['id']}/download",
+            params={"student_id": student_id},
+        )
+        assert r_docx.status_code == 200
+
+        # 环境恢复后点击重试：生成 PDF 并回写状态
+        monkeypatch.setattr(resume_skill, "convert_docx_to_pdf", self._write_fake_pdf)
+        r_retry = client.post(
+            f"/api/resumes/documents/{doc['id']}/pdf",
+            params={"student_id": student_id},
+        )
+        assert r_retry.status_code == 200
+        assert r_retry.json()["pdf_available"] is True
+        r_pdf = client.get(
+            f"/api/resumes/documents/{doc['id']}/download",
+            params={"student_id": student_id, "format": "pdf"},
+        )
+        assert r_pdf.status_code == 200
+        assert r_pdf.headers["content-type"].startswith("application/pdf")
+
+    def test_download_format_and_ownership(self, skill_env, monkeypatch):
+        from fastapi.testclient import TestClient
+        from server.app.main import app
+
+        student_id = _seed_student_and_job()
+        staged = stage_resume_file("resume.docx", b"x")
+        upload_id = commit_resume_upload(student_id, staged, "resume.docx", RESUME_TEXT)
+        out = skill_env / "resumes" / str(student_id) / "opt.docx"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"docx")
+        pdf = out.with_suffix(".pdf")
+        pdf.write_bytes(b"%PDF-1.4\nok")
+        doc_id = resume_store.save_resume_document(
+            student_id, "CC_JAVA", "tech", upload_id, out,
+            {"changes": [], "rejected": [], "suggestions": []},
+            pdf_path=pdf, pdf_status="ready",
+        )
+        client = TestClient(app)
+        r_default = client.get(
+            f"/api/resumes/documents/{doc_id}/download", params={"student_id": student_id}
+        )
+        assert r_default.status_code == 200
+        assert "wordprocessingml" in r_default.headers["content-type"]
+        r_bad_fmt = client.get(
+            f"/api/resumes/documents/{doc_id}/download",
+            params={"student_id": student_id, "format": "txt"},
+        )
+        assert r_bad_fmt.status_code == 422
+        r_other = client.get(
+            f"/api/resumes/documents/{doc_id}/download",
+            params={"student_id": student_id + 999, "format": "pdf"},
+        )
+        assert r_other.status_code == 403
+        r_pdf = client.get(
+            f"/api/resumes/documents/{doc_id}/download",
+            params={"student_id": student_id, "format": "pdf"},
+        )
+        assert r_pdf.status_code == 200
+        assert r_pdf.headers["content-type"].startswith("application/pdf")
+
+
+class TestResumeTableMigration:
+    def test_ensure_tables_adds_pdf_columns_to_legacy_table(self):
+        conn = get_conn()
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS resume_documents ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER NOT NULL,"
+                "job_code TEXT NOT NULL, template_id TEXT NOT NULL,"
+                "source_upload_id INTEGER DEFAULT 0, output_path TEXT NOT NULL,"
+                "diff_json TEXT NOT NULL,"
+                "created_at TEXT DEFAULT (datetime('now', 'localtime')))"
+            )
+            conn.commit()
+            resume_store.ensure_resume_tables(conn)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(resume_documents)")}
+            assert {"pdf_path", "pdf_status", "pdf_error"} <= cols
+        finally:
+            conn.close()
 
 
 class TestPdfWrappedResume:

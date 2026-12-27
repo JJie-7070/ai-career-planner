@@ -18,6 +18,14 @@ outputs/distill_lora_v2/
 outputs/distill_lora_v3/
 outputs/merged_v3/
 outputs/gguf_v3/
+outputs/answer_guard_qwen3_lora/
+
+# 本地数据库备份、分发压缩包、测评记录与架构图（体积大或含个人信息，不入库）
+data/backups/
+outputs/分发数据/
+outputs/测评记录/
+docs/技术架构图.html
+docs/技术架构图.png
 
 # llama.cpp 本地工具链（convert 脚本等，中间产物）
 .tools/

@@ -7,7 +7,8 @@
 - POST /api/resumes/optimize                   发起优化异步任务（复用 tasks 表与轮询）
 - GET  /api/resumes/documents?student_id=      优化简历历史列表
 - GET  /api/resumes/documents/{id}?student_id= 详情 + 结构化 diff（changes/rejected/suggestions）
-- GET  /api/resumes/documents/{id}/download?student_id=  下载优化后的 docx
+- GET  /api/resumes/documents/{id}/download?student_id=&format=docx|pdf  下载优化后的 Word/PDF（默认 docx）
+- POST /api/resumes/documents/{id}/pdf?student_id=  基于已有 docx 重试导出 PDF
 """
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
@@ -18,10 +19,12 @@ from server.app.core.db import get_conn
 from server.app.core.ownership import assert_student_access
 from server.app.models.resume import ResumeOptimizeRequest, ResumeSuggestionApplyRequest
 from server.app.services.resume_parser import ResumeParseError, parse_resume
+from server.app.services.resume_pdf import PdfConvertError
 from server.app.services.resume_skill import (
     TEMPLATES,
     ResumeSkillError,
     get_template,
+    regenerate_resume_pdf,
     run_optimize_task,
 )
 from server.app.services.resume_store import (
@@ -37,6 +40,7 @@ from server.app.services.task_runner import submit_task
 
 router = APIRouter(prefix="/api/resumes", tags=["resumes"])
 DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+PDF_MEDIA_TYPE = "application/pdf"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 
@@ -242,6 +246,7 @@ def apply_suggestion(
 def document_download(
     doc_id: int,
     student_id: int = Query(..., gt=0),
+    fmt: str = Query("docx", alias="format", pattern="^(docx|pdf)$"),
     user: dict | None = Depends(get_optional_user),
 ):
     doc = get_resume_document(doc_id)
@@ -250,6 +255,16 @@ def document_download(
     if int(doc["student_id"]) != int(student_id):
         raise HTTPException(status_code=403, detail="该简历文档不属于当前学生，禁止下载")
     assert_student_access(student_id, user)
+    if fmt == "pdf":
+        pdf_rel = doc.get("pdf_path") or ""
+        pdf_path = abs_path(pdf_rel) if pdf_rel else None
+        if pdf_path is None or not pdf_path.exists():
+            raise HTTPException(status_code=404, detail="PDF 尚未生成，请点击生成 PDF 重试")
+        return FileResponse(
+            path=str(pdf_path),
+            media_type=PDF_MEDIA_TYPE,
+            filename=f"resume_optimized_{doc_id}.pdf",
+        )
     path = abs_path(doc["output_path"])
     if not path.exists():
         raise HTTPException(status_code=404, detail="优化简历文件已丢失，请重新生成")
@@ -258,3 +273,24 @@ def document_download(
         media_type=DOCX_MEDIA_TYPE,
         filename=f"resume_optimized_{doc_id}.docx",
     )
+
+
+@router.post("/documents/{doc_id}/pdf")
+def generate_document_pdf(
+    doc_id: int,
+    student_id: int = Query(..., gt=0),
+    user: dict | None = Depends(get_optional_user),
+):
+    """基于已生成的 docx 重新导出 PDF（PDF 生成失败后的重试入口）。"""
+    doc = get_resume_document(doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail=f"优化简历不存在：{doc_id}")
+    if int(doc["student_id"]) != int(student_id):
+        raise HTTPException(status_code=403, detail="该简历文档不属于当前学生，禁止操作")
+    assert_student_access(student_id, user)
+    try:
+        return regenerate_resume_pdf(doc_id)
+    except ResumeSkillError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PdfConvertError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

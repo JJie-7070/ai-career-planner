@@ -158,10 +158,42 @@ def test_drive_session_counts_contract_rewrite(monkeypatch):
 
     monkeypatch.setattr(agent_mod, "chat_with_tools_stream", fake_stream)
     monkeypatch.setattr(
-        agent_mod, "chat_with_tools",
-        lambda messages, schemas: ({"content": "已查询你的画像", "tool_calls": []}, {}),
+        agent_mod, "chat_json",
+        lambda prompt, model_cls, **kw: (agent_mod.RewriteText(text="已查询你的画像"), {}),
     )
     events = list(drive_session(sid))
     assert events[-1]["type"] == "final_answer"
     assert "get_student_summary" not in events[-1]["text"]
     assert agent_mod._load_session(sid)["rewrite_count"] == 1
+
+
+def test_system_prompt_context_and_no_id_leak():
+    """动态上下文放末尾：无画像引导工作台上传，有画像不暴露学生编号。"""
+    from server.app.services.agent import _system_prompt
+    from server.app.services.agent_tools import AgentContext
+
+    no_student = _system_prompt(AgentContext())
+    assert "上传简历" in no_student and "/student" in no_student
+    with_student = _system_prompt(AgentContext(default_student_id=42, student_name="张三"))
+    assert "张三" in with_student and "#42" not in with_student
+    assert "如何更新画像" in with_student
+    # 固定规则在前、动态上下文在末尾，保持前缀稳定
+    assert with_student.index("## 当前上下文") > with_student.index("输出契约")
+    # 咨询类问题先分析后执行，避免直接弹确认卡；写操作前必须先输出分析依据
+    assert "先分析、后执行" in with_student
+    assert "不要直接调用需要确认的写操作工具" in with_student
+    assert "必须先输出 1–3 句分析/依据" in with_student
+    assert "岗位画像摘要" in with_student
+
+
+def test_compact_context_truncates_summary_to_300(monkeypatch):
+    sid = _new_session(_seed_student())
+    _seed_turns(sid, 3)
+    monkeypatch.setattr(agent_mod, "SUMMARY_TRIGGER_MESSAGES", 4)
+    monkeypatch.setattr(agent_mod, "SUMMARY_KEEP_TURNS", 2)
+    monkeypatch.setattr(
+        agent_mod, "chat_json",
+        lambda prompt, model_cls, **kw: (SessionSummary(summary="字" * 400), {}),
+    )
+    summary, _ = _compact_context(sid, agent_mod._load_session(sid))
+    assert len(summary) == 300

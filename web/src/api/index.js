@@ -244,8 +244,13 @@ export const ignoreResumeSuggestion = (docId, index, studentId) =>
   http.post(`/resumes/documents/${docId}/suggestions/${index}/ignore`, null, {
     params: { student_id: studentId },
   })
-export const downloadResumeDocument = (id, studentId) =>
-  http.get(`/resumes/documents/${id}/download`, { params: { student_id: studentId }, responseType: 'blob' })
+export const downloadResumeDocument = (id, studentId, format = 'docx') =>
+  http.get(`/resumes/documents/${id}/download`, {
+    params: { student_id: studentId, format },
+    responseType: 'blob',
+  })
+export const generateResumePdf = (id, studentId) =>
+  http.post(`/resumes/documents/${id}/pdf`, null, { params: { student_id: studentId } })
 
 // ---------- 语音模拟面试（阶段 D） ----------
 export const createInterviewSession = (payload) => http.post('/interview/sessions', payload)

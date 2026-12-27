@@ -180,6 +180,13 @@ def _agent_user_and_attachments(conn: sqlite3.Connection) -> None:
     )
 
 
+def _agent_message_meta(conn: sqlite3.Connection) -> None:
+    """v10：Agent 消息附加结构化元数据（预测提问 / 快捷跳转），用于历史重放。"""
+    from server.app.core.db import ensure_agent_tables
+
+    ensure_agent_tables(conn)
+
+
 # (version, name, apply_fn)：版本号严格递增，已应用的版本不会再执行
 MIGRATIONS: list[tuple[int, str, object]] = [
     (1, "baseline_all_tables", _baseline),
@@ -191,6 +198,7 @@ MIGRATIONS: list[tuple[int, str, object]] = [
     (7, "job_source_fields", _job_source_fields),
     (8, "profile_remark_and_plan_lifecycle", _profile_remark_and_plan_lifecycle),
     (9, "agent_user_and_attachments", _agent_user_and_attachments),
+    (10, "agent_message_meta", _agent_message_meta),
 ]
 
 

@@ -342,13 +342,14 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { exportMatchHistory, getWeights, listPortraits, listStudents, runMatch, compareMatch, pollTask, getPortrait, getStudent, getMatchHistory, getMatchHistoryById, getJobPaths } from '../api'
 import RadarChart from '../components/RadarChart.vue'
 import { flow, setFlow, clearFlow } from '../composables/useFlow'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
+import { clearGuideNotice, setGuideNotice, useGuideAssistant } from '../composables/useGuideAssistant'
 import { profileLabel } from '../utils/profileLabel'
 
 const route = useRoute()
@@ -391,15 +392,18 @@ const compareStage = ref('')
 const compareItems = ref([])
 let compareSeq = 0
 
-// 前置提醒：居中弹窗提示完成画像，用户可选择跳转或留在本页
-const showPrereqDialog = (message, target, label) => {
-  ElMessageBox.confirm(message, '提示：请先完成前置项', {
-    confirmButtonText: label,
-    cancelButtonText: '留在本页',
-    type: 'warning',
+// 前置提醒：交给机器人助手展示（不弹窗阻断）；助手关闭时退回轻提示
+const { enabled: guideEnabled } = useGuideAssistant()
+const notifyPrereq = (message, target, label) => {
+  if (!guideEnabled.value) {
+    ElMessage.warning(message)
+    return
+  }
+  setGuideNotice({
+    title: '请先完成前置项',
+    message,
+    action: { label, to: target },
   })
-    .then(() => router.push(target))
-    .catch(() => {})
 }
 
 const weightDims = ['基础要求', '职业技能', '职业素养', '发展潜力']
@@ -641,21 +645,51 @@ const goResumeOptimize = () => {
   })
 }
 
-const onStudentChange = () => {
+const onStudentChange = async () => {
   if (!studentId.value) return
+  const sid = Number(studentId.value)
   compareSeq += 1
+  const seq = compareSeq
   comparing.value = false
   compareItems.value = []
   result.value = null
-  setCurrentStudent(studentId.value)
+  jobCodes.value = []
+  setCurrentStudent(sid)
   setFlow({
-    student_id: studentId.value,
-    student_name: students.value.find((s) => Number(s.student_id) === Number(studentId.value))?.name || '',
+    student_id: sid,
+    student_name: students.value.find((s) => Number(s.student_id) === sid)?.name || '',
     job_code: '',
     job_name: '',
     match_done: false,
     report_done: false,
   })
+  // 切换画像后默认恢复该学生最近一次匹配的岗位与结果
+  try {
+    const hist = await getMatchHistory(sid, { limit: 1 })
+    const latest = hist?.items?.[0]
+    if (!latest) return
+    const full = await getMatchHistoryById(latest.id)
+    if (!full?.result) return
+    if (seq !== compareSeq) return
+    result.value = full.result
+    jobCodes.value = [full.job_code]
+    setFlow({
+      student_id: sid,
+      job_code: full.job_code,
+      job_name: full.result.职位名称 || latest.职位名称 || '',
+      match_done: true,
+      report_done: false,
+    })
+    if (!jobOptions.value.some((it) => it.job_code === full.job_code)) {
+      try {
+        const detail = await getPortrait(full.job_code)
+        jobOptions.value = [
+          { job_code: full.job_code, 职位名称: detail.职位名称, 公司全称: detail.公司全称, 薪资范围: detail.薪资范围 },
+          ...jobOptions.value,
+        ]
+      } catch { /* 选项补全失败不阻断结果展示 */ }
+    }
+  } catch { /* 无历史或读取失败时保持空态 */ }
 }
 
 onMounted(async () => {
@@ -678,7 +712,7 @@ onMounted(async () => {
   const onlyStudentId = students.value.length === 1 ? students.value[0]?.student_id : 0
   const savedSid = Number(flow.student_id || currentStudentId.value || onlyStudentId || 0)
   if (!savedSid && !matchPrefill) {
-    showPrereqDialog('尚未生成学生画像，请先上传简历或填写信息', '/student', '前往学生画像')
+    notifyPrereq('尚未生成学生画像，请先上传简历或填写信息', '/student', '前往学生画像')
   } else {
     try {
       const sidToCheck = matchPrefill ? matchPrefill.student_id : savedSid
@@ -701,15 +735,23 @@ onMounted(async () => {
       }
     } catch {
       clearFlow()
-      showPrereqDialog('原学生画像已失效，请重新生成画像后再匹配', '/student', '前往学生画像')
+      notifyPrereq('原学生画像已失效，请重新生成画像后再匹配', '/student', '前往学生画像')
     }
   }
+  let latestJobCode = ''
   if (!matchRecord && studentId.value) {
-    // 已有匹配记录时回填流程状态，避免直接进入页面时步骤条显示未完成
+    // 已有匹配记录时回填流程状态，并默认恢复最近一次匹配的岗位与结果
     try {
       const hist = await getMatchHistory(studentId.value, { limit: 1 })
       const latest = hist?.items?.[0]
       if (latest) {
+        latestJobCode = latest.job_code
+        if (!route.query.job_code || route.query.job_code === latest.job_code) {
+          try {
+            const full = await getMatchHistoryById(latest.id)
+            if (full?.result) matchRecord = full
+          } catch { /* 仅恢复岗位选择 */ }
+        }
         setFlow({
           student_id: studentId.value,
           job_code: flow.job_code || latest.job_code,
@@ -730,7 +772,7 @@ onMounted(async () => {
     })
     setCurrentStudent(matchRecord.student_id)
   }
-  const qJob = (matchPrefill ? matchPrefill.job_code : '') || route.query.job_code || flow.job_code
+  const qJob = (matchPrefill ? matchPrefill.job_code : '') || route.query.job_code || latestJobCode || flow.job_code
 
   searchJobs('')
   if (qJob) {
@@ -758,6 +800,10 @@ onMounted(async () => {
   } catch {
     // 保持前端默认 0.2/0.4/0.2/0.2
   }
+})
+
+onBeforeUnmount(() => {
+  clearGuideNotice()
 })
 </script>
 

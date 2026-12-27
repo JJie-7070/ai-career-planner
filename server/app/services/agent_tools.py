@@ -37,7 +37,7 @@ from server.app.models.agent import (
     StudentRef,
     TaskRef,
 )
-from server.app.services.insights import get_matrix, is_it_job, run_matrix_task
+from server.app.services.insights import compute_student_directions, get_matrix, is_it_job, run_matrix_task
 from server.app.services.learning_plan import (
     collect_seeds,
     create_plan as create_plan_service,
@@ -89,6 +89,7 @@ class ToolSpec:
     capability: str = ""  # 能力分类：read / write / navigate（缺省按 requires_confirm 自动推导）
     version: str = "1.0"  # 工具协议版本（参数或语义不兼容变更时递增）
     timeout_s: int = 0  # 工具级超时提示（0 表示沿用循环默认值）
+    display: str = "card"  # 结果展示：card=渲染结果卡；silent=只回填模型由最终回答统一呈现
 
     def __post_init__(self) -> None:
         if not self.name or not self.name.replace("_", "").isalnum():
@@ -97,6 +98,8 @@ class ToolSpec:
             raise TypeError(f"工具 {self.name} 的 args_model 必须是 Pydantic BaseModel 子类")
         if not callable(self.handler):
             raise TypeError(f"工具 {self.name} 的 handler 必须可调用")
+        if self.display not in ("card", "silent"):
+            raise ValueError(f"工具 {self.name} 的 display 不合法：{self.display!r}")
         if not self.capability:
             if self.name == "navigate":
                 self.capability = "navigate"
@@ -112,6 +115,8 @@ class ToolSpec:
         extras: list[str] = []
         if self.requires_confirm and "需用户确认" not in text:
             extras.append("写操作，需用户确认")
+        if self.requires_confirm and "明确要求" not in text:
+            extras.append("仅在用户明确要求执行时调用，咨询类问题先回答分析建议")
         if self.async_task and "异步" not in text and "耗时" not in text:
             extras.append("异步长任务")
         if self.capability == "navigate" and "只读" not in text:
@@ -136,6 +141,7 @@ def register_tool(
     capability: str = "",
     version: str = "1.0",
     timeout_s: int = 0,
+    display: str = "card",
 ):
     """工具注册装饰器：新增工具 = Pydantic 参数模型 + handler + 本装饰器元数据。
 
@@ -159,6 +165,7 @@ def register_tool(
             capability=capability,
             version=version,
             timeout_s=timeout_s,
+            display=display,
         )
         _REGISTERED_TOOLS.append(spec)
         _TOOL_NAMES.add(name)
@@ -190,6 +197,45 @@ def _student_exists(student_id: int) -> dict | None:
     finally:
         conn.close()
     return dict(row) if row else None
+
+
+def _job_profile_brief(job_code: str) -> dict:
+    """岗位画像摘要（岗位侧要求）：供 Agent 对比岗位本身的要求差异，而非只看学生缺口。"""
+    conn = get_conn()
+    try:
+        job_row = conn.execute(
+            "SELECT 职位名称, 公司全称, 所属行业, 薪资范围, 职位描述 FROM jobs WHERE 职位编码 = ?",
+            (job_code,),
+        ).fetchone()
+        portrait_row = conn.execute(
+            "SELECT portrait_json, is_calibrated FROM job_portraits WHERE job_code = ?",
+            (job_code,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if job_row is None:
+        return {}
+    try:
+        portrait = json.loads(portrait_row["portrait_json"]) if portrait_row and portrait_row["portrait_json"] else {}
+    except (ValueError, TypeError):
+        portrait = {}
+    ability = {
+        k: portrait.get(k) for k in ("抗压能力", "沟通能力", "学习能力", "创新能力", "实习能力")
+        if portrait.get(k) and portrait.get(k) != "岗位未明确说明"
+    }
+    jd = (job_row["职位描述"] or "").strip()
+    brief = {
+        "岗位": job_row["职位名称"],
+        "公司": job_row["公司全称"] or "",
+        "行业": job_row["所属行业"] or "",
+        "薪资": job_row["薪资范围"] or "",
+        "岗位画像已校准": bool(portrait_row["is_calibrated"]) if portrait_row else False,
+        "岗位技能要求": [str(s) for s in (portrait.get("专业技能") or [])][:8],
+        "岗位能力要求": ability,
+        "证书要求": [str(s) for s in (portrait.get("证书要求") or [])][:5],
+        "岗位职责摘要": jd[:180] + ("…" if len(jd) > 180 else ""),
+    }
+    return brief
 
 
 def _assert_student_owned(student: dict, ctx: AgentContext) -> None:
@@ -333,6 +379,7 @@ def _maybe_ambiguous(job: dict) -> dict | None:
     "查询学生画像摘要（学历/专业/完整度/竞争力/技能）",
     StudentRef,
     card_type="summary",
+    display="silent",
 )
 def h_student_summary(args: StudentRef, ctx: AgentContext, emit) -> dict:
     sid = _resolve_student(args, ctx)
@@ -350,7 +397,7 @@ def h_student_summary(args: StudentRef, ctx: AgentContext, emit) -> dict:
     }
 
 
-@register_tool("get_match_history", "查询学生最近匹配历史", StudentRef)
+@register_tool("get_match_history", "查询学生最近匹配历史", StudentRef, display="silent")
 def h_match_history(args: StudentRef, ctx: AgentContext, emit) -> dict:
     from server.app.services.match_store import list_match_history
 
@@ -375,7 +422,7 @@ def h_match_history(args: StudentRef, ctx: AgentContext, emit) -> dict:
     return {"最近匹配": dedup[:4], "依据": "历史匹配记录"}
 
 
-@register_tool("get_report_status", "查询学生报告生成状态", StudentRef)
+@register_tool("get_report_status", "查询学生报告生成状态", StudentRef, display="silent")
 def h_report_status(args: StudentRef, ctx: AgentContext, emit) -> dict:
     sid = _resolve_student(args, ctx)
     items = list_reports(sid)[:3]
@@ -387,7 +434,7 @@ def h_report_status(args: StudentRef, ctx: AgentContext, emit) -> dict:
     }
 
 
-@register_tool("get_plan_status", "查询学生成长计划与进度", StudentRef)
+@register_tool("get_plan_status", "查询学生成长计划与进度", StudentRef, display="silent")
 def h_plan_status(args: StudentRef, ctx: AgentContext, emit) -> dict:
     sid = _resolve_student(args, ctx)
     plans = list_plans(sid)
@@ -395,29 +442,34 @@ def h_plan_status(args: StudentRef, ctx: AgentContext, emit) -> dict:
 
 
 @register_tool(
-    "get_direction_top", "查询该学生在矩阵中的方向匹配 Top 推荐", StudentRef, card_type="directions"
+    "get_direction_top",
+    "查询该学生最匹配的方向推荐（尚未纳入矩阵或画像更新后，自动按最新画像计算）",
+    StudentRef,
+    card_type="directions",
+    display="silent",
 )
 def h_direction_top(args: StudentRef, ctx: AgentContext, emit) -> dict:
     sid = _resolve_student(args, ctx)
     m = get_matrix()
-    if not m.get("batch_id"):
-        return {"提示": "方向推荐尚未计算：可在探方向页更新方向推荐"}
-    idx = next((i for i, s in enumerate(m["学生"]) if s["student_id"] == sid), None)
-    if idx is None:
-        return {"提示": "方向推荐中暂无该学生数据，请到探方向页更新方向推荐"}
-    rows = [
-        {"岗位": j["职位名称"], "分数": _num(m["matrix"][idx][k])}
-        for k, j in enumerate(m["岗位"])
-        if m["matrix"][idx][k] is not None
-    ]
-    rows.sort(key=lambda r: r["分数"], reverse=True)
-    # 面向用户的输出不带内部口径/列来源标签；分数为矩阵确定性口径（与手动匹配有系统性小差）
-    out = {"方向推荐": rows[:4]}
+    idx = next(
+        (i for i, s in enumerate(m.get("学生") or []) if s["student_id"] == sid), None
+    ) if m.get("batch_id") else None
     stale_ids = m.get("stale_students")
     is_stale = sid in stale_ids if isinstance(stale_ids, list) else bool(m.get("stale"))
-    if is_stale:
-        out["提示"] = "画像更新后方向推荐可能过期，可在探方向页更新方向推荐"
-    return out
+    if idx is not None and not is_stale:
+        rows = [
+            {"岗位": j["职位名称"], "分数": _num(m["matrix"][idx][k])}
+            for k, j in enumerate(m["岗位"])
+            if m["matrix"][idx][k] is not None
+        ]
+        rows.sort(key=lambda r: r["分数"], reverse=True)
+        # 面向用户的输出不带内部口径/列来源标签；分数为矩阵确定性口径（与手动匹配有系统性小差）
+        return {"方向推荐": rows[:4]}
+    # 未纳入矩阵或画像更新后：按最新画像现算该学生的方向推荐，避免首次使用被更新确认打断
+    rows = [{"岗位": r["岗位"], "分数": _num(r["分数"])} for r in compute_student_directions(sid)]
+    if not rows:
+        return {"提示": "暂无可推荐的方向：画像信息不足或缺少已校准代表岗"}
+    return {"方向推荐": rows}
 
 
 @register_tool(
@@ -425,6 +477,7 @@ def h_direction_top(args: StudentRef, ctx: AgentContext, emit) -> dict:
     "查询单条匹配的完整证据链（四维得分/技能命中缺失/逐维证据摘要，可解读差距）",
     MatchDetailArgs,
     card_type="match",
+    display="silent",
 )
 def h_match_detail(args: MatchDetailArgs, ctx: AgentContext, emit) -> dict:
     """单条匹配的完整证据链摘要：归属校验 + result_json 结构化（补"只能跳页"的能力缺口）。"""
@@ -484,6 +537,7 @@ def h_match_detail(args: MatchDetailArgs, ctx: AgentContext, emit) -> dict:
         "维度得分": dims,
         "命中技能": skills.get("matched_skills", []),
         "缺失技能": skills.get("missing_skills", [])[:8],
+        "岗位画像摘要": _job_profile_brief(row["job_code"]),
         "依据": "本次匹配结果",
         "详情路由": f"/match?match_id={row['id']}&student_id={row['student_id']}&job_code={row['job_code']}",
         "匹配时间": row["created_at"],
@@ -495,7 +549,8 @@ def h_match_detail(args: MatchDetailArgs, ctx: AgentContext, emit) -> dict:
 
 
 @register_tool(
-    "run_match", "为学生与指定岗位发起一次完整人岗匹配（含证据链）", MatchRunArgs, card_type="match"
+    "run_match", "为学生与指定岗位发起一次完整人岗匹配（含证据链）", MatchRunArgs,
+    card_type="match", display="silent",
 )
 def h_run_match(args: MatchRunArgs, ctx: AgentContext, emit) -> dict:
     sid = _resolve_student(args, ctx)
@@ -519,6 +574,7 @@ def h_run_match(args: MatchRunArgs, ctx: AgentContext, emit) -> dict:
         "维度得分": {d["维度"]: _num(d["得分"]) for d in result["dimensions"]},
         "命中技能": result["技能匹配"]["matched_skills"],
         "缺失技能": result["技能匹配"]["missing_skills"][:8],
+        "岗位画像摘要": _job_profile_brief(job["职位编码"]),
         "详情路由": f"/match?match_id={record_id}&student_id={sid}&job_code={job['职位编码']}",
         "依据": "本次匹配结果",
     }
@@ -643,6 +699,7 @@ def h_start_mock_interview(args: MockInterviewArgs, ctx: AgentContext, emit) -> 
     "查询最近一次已完成模拟面试的评估摘要（总分/四维得分/薄弱技能/建议）",
     InterviewSummaryArgs,
     card_type="interview",
+    display="silent",
 )
 def h_interview_summary(args: InterviewSummaryArgs, ctx: AgentContext, emit) -> dict:
     """读取最近一次已完成模拟面试的评估摘要，供主 Agent 解释结果。"""
@@ -678,6 +735,7 @@ def h_interview_summary(args: InterviewSummaryArgs, ctx: AgentContext, emit) -> 
     "get_plan_tasks",
     "查询成长计划任务清单（含 task_id/映射技能/画像同步状态）",
     StudentRef,
+    display="silent",
 )
 def h_plan_tasks(args: StudentRef, ctx: AgentContext, emit) -> dict:
     sid = _resolve_student(args, ctx)
@@ -767,6 +825,7 @@ def _profile_card(student_id: int, action: str, extra: dict | None = None) -> di
     "查询当前学生画像状态（完整度/竞争力/原始简历/计划是否基于旧画像）",
     ProfileStatusArgs,
     card_type="profile",
+    display="silent",
 )
 def h_profile_status(args: ProfileStatusArgs, ctx: AgentContext, emit) -> dict:
     sid = _resolve_student(args, ctx)
@@ -962,6 +1021,7 @@ def h_update_plan_task(args: PlanTaskUpdateArgs, ctx: AgentContext, emit) -> dic
     "search_jobs",
     "按关键词搜索有画像的岗位候选（只读；多候选时请让用户选择，不要替用户猜）",
     SearchJobsArgs,
+    display="silent",
 )
 def h_search_jobs(args: SearchJobsArgs, ctx: AgentContext, emit) -> dict:
     rows = _search_jobs(args.keyword, limit=int(args.limit))
@@ -986,6 +1046,7 @@ def h_search_jobs(args: SearchJobsArgs, ctx: AgentContext, emit) -> dict:
     "读取最近或指定生涯报告的正文摘要（用于解释与追问，只读）",
     ReportDetailArgs,
     card_type="report",
+    display="silent",
 )
 def h_report_detail(args: ReportDetailArgs, ctx: AgentContext, emit) -> dict:
     sid = _resolve_student(args, ctx)
@@ -1036,7 +1097,7 @@ def h_report_detail(args: ReportDetailArgs, ctx: AgentContext, emit) -> dict:
 
 @register_tool(
     "refresh_direction_matrix",
-    "重新计算方向推荐矩阵（写操作，需用户确认；纯本地确定性计算，不调用 AI）",
+    "根据最新画像重新计算全部方向推荐结果",
     RefreshMatrixArgs,
     requires_confirm=True,
     async_task=True,

@@ -92,7 +92,15 @@
                     模板：{{ templateName(detail.template_id) }} ｜ 公司：{{ detail.公司全称 || '—' }}
                   </div>
                 </div>
-                <el-button type="primary" plain :icon="'Download'" @click="downloadDoc(detail)">下载优化简历 .docx</el-button>
+                <div class="result-actions">
+                  <el-button type="primary" plain :icon="'Download'" @click="downloadDoc(detail, 'docx')">下载 Word</el-button>
+                  <el-button
+                    type="primary"
+                    plain
+                    :loading="pdfBusyId === detail.id"
+                    @click="handlePdf(detail)"
+                  >{{ detail.pdf_available ? '下载 PDF' : '生成并下载 PDF' }}</el-button>
+                </div>
               </div>
 
               <div class="stat-row">
@@ -102,6 +110,9 @@
                 </el-tag>
                 <el-tag v-if="pendingSuggestions.length" type="warning" effect="plain">
                   待确认建议 {{ pendingSuggestions.length }} 条
+                </el-tag>
+                <el-tag v-if="detail.pdf_status === 'failed'" type="warning" effect="plain">
+                  PDF 生成失败，可重试
                 </el-tag>
               </div>
 
@@ -202,10 +213,17 @@
               <el-table-column label="生成时间" width="150" align="center">
                 <template #default="{ row }">{{ (row.created_at || '').slice(0, 16) }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="170" align="center">
+              <el-table-column label="操作" width="230" align="center">
                 <template #default="{ row }">
                   <el-button link type="primary" size="small" @click="loadDetail(row.id)">查看改写对比</el-button>
-                  <el-button link type="primary" size="small" @click="downloadDoc(row)">下载</el-button>
+                  <el-button link type="primary" size="small" @click="downloadDoc(row, 'docx')">Word</el-button>
+                  <el-button
+                    link
+                    type="primary"
+                    size="small"
+                    :loading="pdfBusyId === row.id"
+                    @click="handlePdf(row)"
+                  >{{ row.pdf_available ? 'PDF' : '生成 PDF' }}</el-button>
                 </template>
               </el-table-column>
             </el-table>
@@ -265,6 +283,7 @@ import {
   optimizeResume,
   pollTask,
   downloadResumeDocument,
+  generateResumePdf,
   uploadResumeFile,
 } from '../api'
 import { flow } from '../composables/useFlow'
@@ -291,6 +310,7 @@ const resumeInput = ref(null)
 const diffOpen = ref(true)
 const basisOpen = ref({})
 const showIgnored = ref(false)
+const pdfBusyId = ref(null)
 const applyDialog = ref({
   visible: false,
   loading: false,
@@ -469,7 +489,8 @@ const startOptimize = async () => {
     })
     ElMessage.success(
       `优化完成：采用改写 ${res.changes ?? 0} 处` +
-      (res.rejected ? `，另有 ${res.rejected} 处因缺少原文依据未采用` : '')
+      (res.rejected ? `，另有 ${res.rejected} 处因缺少原文依据未采用` : '') +
+      (res.pdf_available ? '，已生成 PDF' : '，PDF 生成失败可稍后重试')
     )
     await loadOverview()
     if (res.document_id) await loadDetail(res.document_id)
@@ -480,19 +501,42 @@ const startOptimize = async () => {
   }
 }
 
-const downloadDoc = async (doc) => {
+const downloadDoc = async (doc, format = 'docx') => {
   if (!studentId.value) return
   try {
-    const blob = await downloadResumeDocument(doc.id, studentId.value)
+    const blob = await downloadResumeDocument(doc.id, studentId.value, format)
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `优化简历_${doc.职位名称 || doc.id}.docx`
+    a.download = `优化简历_${doc.职位名称 || doc.id}.${format === 'pdf' ? 'pdf' : 'docx'}`
     a.click()
     URL.revokeObjectURL(url)
-    ElMessage.success('已下载优化简历')
+    ElMessage.success(format === 'pdf' ? '已下载 PDF 简历' : '已下载 Word 简历')
   } catch (err) {
     ElMessage.error(err?.message || '下载失败，请稍后重试')
+  }
+}
+
+const handlePdf = async (doc) => {
+  if (!studentId.value || pdfBusyId.value) return
+  if (doc.pdf_available) {
+    await downloadDoc(doc, 'pdf')
+    return
+  }
+  pdfBusyId.value = doc.id
+  try {
+    const updated = await generateResumePdf(doc.id, studentId.value)
+    if (detail.value?.id === doc.id) detail.value = updated
+    await loadOverview()
+    if (updated?.pdf_available) {
+      await downloadDoc(updated, 'pdf')
+    } else {
+      ElMessage.warning('PDF 暂未生成，请稍后重试')
+    }
+  } catch {
+    // 请求拦截器已提示错误
+  } finally {
+    pdfBusyId.value = null
   }
 }
 
@@ -576,6 +620,7 @@ onMounted(async () => {
 .opt-progress { margin: 10px 0 14px; }
 .opt-stage { font-size: 12px; color: var(--warm-text-muted); }
 .result-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 16px 0 8px; flex-wrap: wrap; }
+.result-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .result-title { font-size: 16px; font-weight: 600; color: var(--warm-text); }
 .result-meta { font-size: 13px; color: var(--warm-text-muted); margin-top: 4px; }
 .stat-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }

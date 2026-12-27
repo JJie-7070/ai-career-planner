@@ -30,10 +30,19 @@
               <path d="M9.5 16.2C10.5 17 13.5 17 14.5 16.2" stroke="#1f2329" stroke-width="1.4" stroke-linecap="round" />
             </svg>
           </span>
-          <span class="guide-title">{{ guide.title }}</span>
+          <span class="guide-title">{{ guide.notice?.title || guide.title }}</span>
           <button class="guide-close" type="button" title="收起提示" aria-label="收起提示" @click="collapse">×</button>
         </div>
-        <ul class="guide-tips">
+        <div v-if="guide.notice" class="guide-notice">
+          <p class="guide-notice-msg">{{ guide.notice.message }}</p>
+          <button
+            v-if="guide.notice.action"
+            type="button"
+            class="guide-notice-action"
+            @click="runNoticeAction"
+          >{{ guide.notice.action.label }}</button>
+        </div>
+        <ul v-if="guide.tips.length" class="guide-tips" :class="{ 'has-notice': guide.notice }">
           <li v-for="(tip, i) in guide.tips" :key="i">{{ tip }}</li>
         </ul>
       </div>
@@ -61,9 +70,11 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { getGuideContent } from './guideContent'
 import {
+  clearGuideNotice,
+  guideNotice,
   hasAutoPrompted,
   markAutoPrompted,
   useGuideAssistant,
@@ -75,9 +86,19 @@ const EDGE_MARGIN = 8
 const AUTO_COLLAPSE_MS = 10000
 
 const route = useRoute()
+const router = useRouter()
 const { enabled, guideSuppressed } = useGuideAssistant()
 
-const guide = computed(() => getGuideContent(route.name))
+const guide = computed(() => {
+  const base = getGuideContent(route.name)
+  return { ...base, notice: guideNotice.value }
+})
+const runNoticeAction = () => {
+  const to = guideNotice.value?.action?.to
+  if (!to) return
+  collapse()
+  router.push(to)
+}
 const expanded = ref(false)
 const dragging = ref(false)
 const pos = ref({ x: 0, y: 0 })
@@ -165,6 +186,12 @@ const scheduleCollapse = (delay) => {
 const expand = () => {
   if (!enabled.value) return
   expanded.value = true
+  if (guideNotice.value) {
+    // 页面级重要提示不自动收起，等用户关闭或离开页面
+    clearTimer()
+    timerRemaining = AUTO_COLLAPSE_MS
+    return
+  }
   scheduleCollapse(AUTO_COLLAPSE_MS)
 }
 
@@ -183,7 +210,7 @@ const pauseTimer = () => {
 }
 
 const resumeTimer = () => {
-  if (!expanded.value || timerId) return
+  if (!expanded.value || timerId || guideNotice.value) return
   scheduleCollapse(timerRemaining)
 }
 
@@ -246,16 +273,28 @@ const onLauncherClick = () => {
 watch(
   () => route.name,
   (name, prev) => {
-    if (prev && name !== prev) collapse()
+    if (prev && name !== prev) {
+      clearGuideNotice()
+      collapse()
+    }
     if (!userMoved.value) applyDefaultPosition()
     tryAutoPrompt(name)
   },
   { immediate: true }
 )
 
+watch(guideNotice, (notice) => {
+  if (!notice) return
+  nextTick(() => expand())
+})
+
 watch(enabled, (value) => {
   if (!value) {
     collapse()
+    return
+  }
+  if (guideNotice.value) {
+    nextTick(() => expand())
     return
   }
   tryAutoPrompt(route.name)
@@ -399,6 +438,37 @@ onBeforeUnmount(() => {
 }
 .guide-tips li:last-child {
   margin-bottom: 0;
+}
+.guide-notice {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fff7e6;
+  border: 1px solid #ffe0a3;
+}
+.guide-notice-msg {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #7a4a00;
+  font-weight: 500;
+}
+.guide-notice-action {
+  margin-top: 8px;
+  padding: 5px 12px;
+  border: none;
+  border-radius: 999px;
+  background: #1f2329;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.guide-notice-action:hover { background: #303640; }
+.guide-tips.has-notice {
+  padding-top: 8px;
+  border-top: 1px solid #eef0f3;
 }
 .guide-tips li::before {
   content: "";

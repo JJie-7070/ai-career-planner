@@ -27,6 +27,23 @@ export const setGuideEnabled = (value) => {
   }
 }
 
+// 页面级提示（如前置条件未满足）：由页面写入，机器人助手优先展示并自动展开，不阻断页面操作
+export const guideNotice = ref(null)
+export const setGuideNotice = (notice) => {
+  if (!notice?.message) {
+    guideNotice.value = null
+    return
+  }
+  guideNotice.value = {
+    title: notice.title || '',
+    message: notice.message,
+    action: notice.action?.to ? { label: notice.action.label || '前往', to: notice.action.to } : null,
+  }
+}
+export const clearGuideNotice = () => {
+  guideNotice.value = null
+}
+
 const readSeenRoutes = () => {
   try {
     const raw = sessionStorage.getItem(GUIDE_SEEN_ROUTES_KEY) || '[]'

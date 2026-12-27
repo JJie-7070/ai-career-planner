@@ -496,6 +496,41 @@ def matrix_student_pool(limit: int = MATRIX_LIMIT_STUDENTS) -> list[dict]:
     return [{"student_id": r["id"], "name": r["name"] or f"学生{r['id']}"} for r in rows]
 
 
+def compute_student_directions(student_id: int, limit: int = 4) -> list[dict]:
+    """按方向矩阵同一口径为单个学生现算方向推荐（不依赖已落库矩阵，不写库）。
+
+    用于 Agent 首次查询或画像更新后自动补齐推荐，避免要求用户确认整批重算。
+    """
+    jobs = matrix_job_pool()
+    if not jobs:
+        return []
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT profile_json FROM students WHERE id = ?", (int(student_id),)
+        ).fetchone()
+    finally:
+        conn.close()
+    try:
+        profile = json.loads(row["profile_json"]) if row else {}
+    except (ValueError, TypeError):
+        profile = {}
+    matcher = get_matcher()
+    matched, _ = extract_student_skills(profile, matcher)
+    student_skills = set(matched)
+    rows = []
+    for job in jobs:
+        try:
+            result = run_match(student_id, job["job_code"], None, allow_llm=False)
+        except Exception:  # noqa: BLE001 单方向失败不影响其他方向
+            continue
+        core = core_skill_groups_for_title(job["职位名称"])
+        adjusted = _direction_adjusted_total(result["总分"], core, student_skills)
+        rows.append({"岗位": job["职位名称"], "分数": round(float(adjusted), 1)})
+    rows.sort(key=lambda r: r["分数"], reverse=True)
+    return rows[:limit]
+
+
 def run_matrix_task(progress, limit_students: int = MATRIX_LIMIT_STUDENTS) -> dict:
     """矩阵预计算任务主体：岗位池 × 学生池 run_match(allow_llm=False) 逐对落库。
 

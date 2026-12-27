@@ -3,8 +3,8 @@
 
 流程：确定性解析原始简历 → 结构化条目 → LLM Writer 输出结构化 diff（只改写已有条目）
 → 确定性事实校验（source_quotes 命中原文、数字/词表技能不得新增）→ 内置模板渲染 docx
-→ 落 resume_documents（不覆盖原简历）。建议新增项只进 diff 的 suggestions（待确认），
-不写入最终简历正文。
+→ LibreOffice 转 PDF（失败不阻断 docx，可重试）→ 落 resume_documents（不覆盖原简历）。
+建议新增项只进 diff 的 suggestions（待确认），不写入最终简历正文。
 """
 
 import copy
@@ -12,6 +12,7 @@ import io
 import json
 import re
 import uuid
+from pathlib import Path
 
 from docx import Document
 from docx.oxml.ns import qn
@@ -26,11 +27,15 @@ from server.app.models.resume import (
     ResumeContent,
     ResumeRewritePlan,
 )
+from server.app.services.resume_pdf import PdfConvertError, convert_docx_to_pdf
 from server.app.services.resume_store import (
     RESUME_DIR,
+    abs_path,
     ensure_resume_tables,
+    get_resume_document,
     latest_upload,
     save_resume_document,
+    update_resume_document_pdf,
     upload_text,
 )
 
@@ -703,6 +708,17 @@ def run_optimize_task(
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"optimized_{uuid.uuid4().hex[:12]}.docx"
     out_path.write_bytes(doc_bytes)
+    _progress(88, "导出 PDF")
+    pdf_path: Path | None = out_path.with_suffix(".pdf")
+    pdf_status = "ready"
+    pdf_error = ""
+    try:
+        convert_docx_to_pdf(out_path, pdf_path)
+    except Exception as exc:  # noqa: BLE001 PDF 失败不阻断 docx 结果
+        pdf_path.unlink(missing_ok=True)
+        pdf_path = None
+        pdf_status = "failed"
+        pdf_error = str(exc)[:300]
     _progress(94, "保存优化结果")
     diff = {
         "template_id": template_id,
@@ -717,7 +733,8 @@ def run_optimize_task(
         diff["accepted_from"] = accepted_from
     try:
         doc_id = save_resume_document(
-            student_id, job_code, template_id, upload["id"], out_path, diff
+            student_id, job_code, template_id, upload["id"], out_path, diff,
+            pdf_path=pdf_path, pdf_status=pdf_status, pdf_error=pdf_error,
         )
         if accepted_from:
             try:
@@ -732,6 +749,8 @@ def run_optimize_task(
                 pass
     except Exception:
         out_path.unlink(missing_ok=True)
+        if pdf_path is not None:
+            pdf_path.unlink(missing_ok=True)
         raise
     _progress(99, "完成")
     return {
@@ -746,5 +765,30 @@ def run_optimize_task(
         "changes_count": len(changes),
         "rejected": len(rejected),
         "suggestions": len(suggestions),
+        "pdf_status": pdf_status,
+        "pdf_available": pdf_status == "ready",
         "依据": f"resume_document #{doc_id}",
     }
+
+
+def regenerate_resume_pdf(doc_id: int) -> dict:
+    """基于已生成的 docx 重新导出 PDF 并回写状态（PDF 失败后的重试入口）。"""
+    doc = get_resume_document(doc_id)
+    if doc is None:
+        raise ResumeSkillError(f"优化简历不存在：{doc_id}")
+    docx_path = abs_path(doc["output_path"])
+    if not docx_path.exists():
+        raise ResumeSkillError("优化简历 Word 文件已丢失，请重新生成简历")
+    pdf_path = docx_path.with_suffix(".pdf")
+    try:
+        convert_docx_to_pdf(docx_path, pdf_path)
+    except PdfConvertError as exc:
+        update_resume_document_pdf(doc_id, None, "failed", str(exc))
+        raise
+    except Exception as exc:  # noqa: BLE001
+        update_resume_document_pdf(doc_id, None, "failed", str(exc))
+        raise PdfConvertError(f"PDF 转换失败：{exc}") from exc
+    updated = update_resume_document_pdf(doc_id, pdf_path, "ready", "")
+    if updated is None:
+        raise ResumeSkillError(f"优化简历不存在：{doc_id}")
+    return updated

@@ -1,5 +1,12 @@
 <template>
-  <div class="ap">
+  <div
+    class="ap"
+    :class="{ 'is-dragging-file': dragActive }"
+    @dragenter.prevent="onDragEnter"
+    @dragover.prevent="onDragOver"
+    @dragleave.prevent="onDragLeave"
+    @drop.prevent="onDropFile"
+  >
     <!-- 对话标题：默认取首条用户消息，支持自定义重命名 -->
     <header class="ap-head">
       <div class="ap-head-inner">
@@ -44,7 +51,7 @@
             <div class="ap-empty-desc">
               {{ studentId
                 ? '对我说目标即可，例如“帮我匹配 Java 岗”“把最合适的岗位生成报告”。'
-                : '点输入框右下角“上传简历”即可生成画像；也可以到「我的画像」填写表单，或直接问平台怎么用。' }}
+                : '点输入框右下角“上传简历”，或直接把简历拖到这里即可生成画像；也可以到「我的画像」填写表单，或直接问平台怎么用。' }}
             </div>
           </div>
           <AgentMessage
@@ -53,7 +60,9 @@
             :m="m"
             :sending="sending"
             @confirm="answerConfirm"
-            @followup="runFollowup"
+            @prediction="applyPrediction"
+            @prediction-send="sendPrediction"
+            @route="runRoute"
             @pick-job="$emit('pick-job', $event)"
           />
           <div v-if="sending" class="ap-typing">AI 处理中…</div>
@@ -75,22 +84,31 @@
     <!-- 输入区：圆角输入坞，快捷操作与发送控制收进底部工具条 -->
     <div class="ap-composer">
       <div v-if="attachmentFile" class="ap-attach-chip">
-        <span class="ap-attach-name">简历附件：{{ attachmentFile.name }}</span>
-        <button type="button" class="ap-attach-remove" aria-label="移除附件" @click="clearAttachment">×</button>
+        <span class="ap-attach-badge" aria-hidden="true">
+          <el-icon><Document /></el-icon>
+        </span>
+        <div class="ap-attach-info">
+          <div class="ap-attach-title">已选择简历 · 发送后自动解析建档</div>
+          <div class="ap-attach-name" :title="attachmentFile.name">
+            {{ attachmentFile.name }}
+            <span class="ap-attach-size">{{ formatSize(attachmentFile.size) }}</span>
+          </div>
+        </div>
+        <button type="button" class="ap-attach-remove" @click="clearAttachment">移除</button>
       </div>
       <div class="ap-composer-box">
         <el-input
+          ref="composerInput"
           v-model="draft"
           type="textarea"
           class="ap-textarea"
           :autosize="{ minRows: 1, maxRows: 5 }"
           resize="none"
-          placeholder="发消息，或说出你的目标…"
+          placeholder="发消息，或把简历拖到这里…"
           @keydown="onComposerKeydown"
         />
         <div class="ap-composer-foot">
           <div class="ap-quick-chips">
-            <span class="ap-chip-lbl">快捷</span>
             <template v-if="!studentId">
               <span class="ap-chip" @click="$router.push('/student')">去我的画像</span>
               <span class="ap-chip" @click="fill('怎么生成画像？')">怎么生成画像</span>
@@ -107,12 +125,15 @@
           <div class="ap-composer-actions">
             <span class="ap-key-hint">Enter 发送 · Shift+Enter 换行</span>
             <el-button
-              link
               size="small"
+              round
               class="ap-attach-trigger"
               :disabled="sending"
+              title="上传简历生成或更新画像（也可直接把简历拖入）"
               @click="fileInput?.click()"
-            >上传简历</el-button>
+            >
+              <el-icon class="ap-attach-icon"><Upload /></el-icon>上传简历
+            </el-button>
             <input
               ref="fileInput"
               type="file"
@@ -128,7 +149,7 @@
               type="primary"
               circle
               class="ap-send-btn"
-              :disabled="!draft.trim()"
+              :disabled="!draft.trim() && !attachmentFile"
               title="发送"
               aria-label="发送"
               @click="send"
@@ -139,6 +160,17 @@
         </div>
       </div>
     </div>
+
+    <!-- 拖入简历时的投放提示遮罩 -->
+    <transition name="ap-drop">
+      <div v-if="dragActive" class="ap-drop-mask">
+        <div class="ap-drop-card">
+          <el-icon class="ap-drop-icon"><UploadFilled /></el-icon>
+          <div class="ap-drop-title">松开即可上传简历</div>
+          <div class="ap-drop-desc">支持 .docx / .pdf，10MB 以内</div>
+        </div>
+      </div>
+    </transition>
   </div>
 </template>
 
@@ -181,6 +213,7 @@ const draft = ref('')
 const sending = ref(false)
 const ready = ref(false)
 const fileInput = ref(null)
+const composerInput = ref(null)
 const attachmentFile = ref(null)
 let selfBoundStudentId = null
 // 全局当前会话 ID（侧边栏高亮与 AgentPanel 渲染共用同一个 ref）
@@ -224,20 +257,67 @@ const clearAttachment = () => {
   if (fileInput.value) fileInput.value.value = ''
 }
 
-const onPickFile = (event) => {
-  const file = event.target?.files?.[0]
+const formatSize = (bytes) => {
+  const n = Number(bytes) || 0
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`
+  return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+
+// 选择与拖入共用同一套校验：仅支持 docx/pdf、10MB 以内
+const pickResumeFile = (file) => {
   if (!file) return
   if (!/\.(docx|pdf)$/i.test(file.name)) {
     ElMessage.warning('仅支持 .docx / .pdf 简历文件')
-    clearAttachment()
     return
   }
   if (file.size > 10 * 1024 * 1024) {
     ElMessage.warning('文件超过 10MB 限制')
-    clearAttachment()
     return
   }
   attachmentFile.value = file
+}
+
+const onPickFile = (event) => {
+  const input = event.target
+  const file = input?.files?.[0]
+  if (file) pickResumeFile(file)
+  // 清空 input 值，允许移除后重新选择同一个文件
+  if (input) input.value = ''
+}
+
+// ---- 拖入简历：整块工作台对话区都可投放，避免只能点按钮 ----
+const dragActive = ref(false)
+let dragDepth = 0
+const hasDraggedFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files')
+
+const onDragEnter = (e) => {
+  if (sending.value || !hasDraggedFiles(e)) return
+  dragDepth += 1
+  dragActive.value = true
+}
+const onDragOver = (e) => {
+  if (!hasDraggedFiles(e)) return
+  if (e.dataTransfer) e.dataTransfer.dropEffect = sending.value ? 'none' : 'copy'
+  if (!sending.value) dragActive.value = true
+}
+const onDragLeave = () => {
+  if (!dragActive.value) return
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) dragActive.value = false
+}
+const onDropFile = (e) => {
+  dragDepth = 0
+  dragActive.value = false
+  if (sending.value) return
+  const files = Array.from(e.dataTransfer?.files || [])
+  if (!files.length) return
+  pickResumeFile(files[0])
+  if (files.length > 1) ElMessage.info('一次只支持上传一份简历，已选择第一个文件')
+}
+// 防止文件拖到工作台外时被浏览器直接打开
+const preventWindowFileDrop = (e) => {
+  if (hasDraggedFiles(e)) e.preventDefault()
 }
 
 // ---- 对话标题：默认首条用户消息，支持自定义标题（留空恢复默认） ----
@@ -296,11 +376,36 @@ const onMsgClick = (ev) => {
   }
 }
 
-// followups 快捷操作：route 直接跳转，fill 预填话术（保持既有 chips 心智）
-const runFollowup = (f) => {
-  if (!f?.value) return
-  if (f.type === 'route') router.push(f.value)
-  else draft.value = f.value
+// 预测提问：只填入输入框并聚焦，由用户二次修改确认后再发送
+const applyPrediction = async (text) => {
+  if (!text) return
+  draft.value = text
+  await nextTick()
+  const el = composerInput.value
+  el?.focus?.()
+  const ta = el?.textarea || el?.$el?.querySelector?.('textarea')
+  if (ta?.setSelectionRange) {
+    const end = draft.value.length
+    ta.setSelectionRange(end, end)
+  }
+}
+
+// 预测提问立即发送：填入后直接发送；若当前挂着简历附件则仅填入，避免误上传
+const sendPrediction = async (text) => {
+  if (!text || sending.value) return
+  if (attachmentFile.value) {
+    await applyPrediction(text)
+    return
+  }
+  draft.value = text
+  await nextTick()
+  send()
+}
+
+// 快捷跳转按钮：直接进入对应站内页面
+const runRoute = (r) => {
+  if (!r?.route) return
+  router.push(r.route)
 }
 
 // 流式气泡收尾：tool_start 前把进行中的流式文本固化为普通文本消息
@@ -317,6 +422,25 @@ const abortStream = () => {
 }
 
 const push = (m) => { messages.value.push(m); scrollBottom() }
+
+// tool_done payload → 结果卡消息（实时事件与历史重放共用同一映射）
+const buildCardMessage = (cardType, payload) => {
+  if (!payload || typeof payload !== 'object') return null
+  if (payload.status === 'error') {
+    return { kind: 'error', text: `任务失败：${payload.detail || '未知错误'}` }
+  }
+  if (payload.status === 'ambiguous') return { kind: 'ambiguous', payload }
+  if (cardType === 'navigate') return { kind: 'nav', route: payload.route || '' }
+  if (cardType === 'match' && payload.status === 'done') return { kind: 'match', payload }
+  if (cardType === 'report' && payload['报告id']) return { kind: 'report', payload }
+  if (cardType === 'directions') return { kind: 'directions', payload }
+  if (cardType === 'sync') return { kind: 'sync', payload }
+  if (cardType === 'resume') return { kind: 'resume', payload }
+  if (cardType === 'interview') return { kind: 'interview', payload }
+  if (cardType === 'profile') return { kind: 'profile', payload }
+  if (cardType === 'plan') return { kind: 'plan', payload }
+  return null
+}
 
 // ---- 事件 → 渲染消息 ----
 function handleEvent(e) {
@@ -348,46 +472,32 @@ function handleEvent(e) {
       last.progress = e.progress ?? last.progress
     }
   } else if (e.type === 'tool_done') {
-    // 移除进行中卡，替换为结果卡
+    // 移除进行中卡；信息类工具（display=silent）不渲染卡片，结果由最终分段回答统一呈现
     const idx = messages.value.findIndex((m) => m.kind === 'progress')
     if (idx >= 0) messages.value.splice(idx, 1)
     const cardType = e.card_type
-    // 失败优先判定：任何卡型在 status=error 时都展示错误，避免渲染空结果卡
-    if (e.payload?.status === 'error') {
-      push({ kind: 'error', text: `任务失败：${e.payload.detail || '未知错误'}` })
-    } else if (e.payload?.status === 'ambiguous') {
-      // 多候选岗位：优先于具体卡型渲染，避免被空结果卡吞掉候选选择
-      push({ kind: 'ambiguous', payload: e.payload })
-    } else if (cardType === 'navigate') {
-      // 带参路由跳转（如 /match?match_id=N）：直接定位证据链页面
-      finalizeStream()
-      if (e.payload?.route) router.push(e.payload.route)
-      push({ kind: 'nav', route: e.payload?.route || '' })
-    } else if (cardType === 'match' && e.payload.status === 'done') {
-      push({ kind: 'match', payload: e.payload })
-    } else if (cardType === 'report' && e.payload['报告id']) {
-      push({ kind: 'report', payload: e.payload })
-    } else if (cardType === 'directions') {
-      push({ kind: 'directions', payload: e.payload })
-    } else if (cardType === 'sync') {
-      push({ kind: 'sync', payload: e.payload })
-    } else if (cardType === 'resume') {
-      push({ kind: 'resume', payload: e.payload })
-    } else if (cardType === 'interview') {
-      push({ kind: 'interview', payload: e.payload })
-    } else if (cardType === 'profile') {
-      push({ kind: 'profile', payload: e.payload })
-      if (
-        e.tool === 'create_profile_from_upload' &&
-        e.payload?.status === 'done' &&
-        e.payload?.student_id &&
-        Number(e.payload.student_id) !== Number(props.studentId)
-      ) {
-        selfBoundStudentId = Number(e.payload.student_id)
-        emit('student-bound', Number(e.payload.student_id))
+    const display = e.display || 'card'
+    if (display !== 'silent') {
+      if (cardType === 'navigate') {
+        // 带参路由跳转（如 /match?match_id=N）：直接定位证据链页面
+        finalizeStream()
+        if (e.payload?.route) router.push(e.payload.route)
+        push({ kind: 'nav', route: e.payload?.route || '' })
+      } else {
+        const card = buildCardMessage(cardType, e.payload)
+        if (card) {
+          push(card)
+          if (
+            e.tool === 'create_profile_from_upload' &&
+            e.payload?.status === 'done' &&
+            e.payload?.student_id &&
+            Number(e.payload.student_id) !== Number(props.studentId)
+          ) {
+            selfBoundStudentId = Number(e.payload.student_id)
+            emit('student-bound', Number(e.payload.student_id))
+          }
+        }
       }
-    } else if (cardType === 'plan') {
-      push({ kind: 'plan', payload: e.payload })
     }
     emit('refresh', e)
   } else if (e.type === 'need_confirmation') {
@@ -396,14 +506,17 @@ function handleEvent(e) {
     sending.value = false
     emit('refresh', e)
   } else if (e.type === 'final_answer') {
-    // 流式气泡收尾：用净化后的最终文本 + followups 替换
+    // 流式气泡收尾：用净化后的最终文本 + 预测提问 + 快捷跳转替换
+    const predictions = e.predictions || []
+    const routes = e.routes || []
     const last = messages.value[messages.value.length - 1]
     if (last && last.kind === 'stream') {
       last.kind = 'text'
       last.text = e.text
-      last.followups = e.followups || []
+      last.predictions = predictions
+      last.routes = routes
     } else {
-      push({ kind: 'text', text: e.text, followups: e.followups || [] })
+      push({ kind: 'text', text: e.text, predictions, routes })
     }
     scrollBottom()
     sending.value = false
@@ -532,15 +645,31 @@ const answerConfirm = async (m, approved) => {
   else m.approved = false
 }
 
-// 历史重放（仅 user/assistant 文本，工具卡片不重放——已知取舍）
+// 历史重放：恢复 user/assistant 文本（含预测提问/快捷跳转）与动作/产物类卡片；
+// 信息类工具（display=silent）只保留最终结构化回答，不重放卡片。
 async function loadHistory(id) {
   cancelTitleEdit()
   try {
     const data = await agentHistory(id, props.studentId)
     const msgs = []
     for (const m of data.messages || []) {
-      if (m.role === 'user') msgs.push({ kind: 'user', text: m.content })
-      else if (m.role === 'assistant' && !m.tool_calls && m.content) msgs.push({ kind: 'text', text: m.content })
+      if (m.role === 'user') {
+        msgs.push({ kind: 'user', text: m.content })
+      } else if (m.role === 'assistant' && !m.tool_calls && m.content) {
+        const meta = m.meta && typeof m.meta === 'object' ? m.meta : {}
+        msgs.push({
+          kind: 'text',
+          text: m.content,
+          predictions: Array.isArray(meta.predictions) ? meta.predictions : [],
+          routes: Array.isArray(meta.routes) ? meta.routes : [],
+        })
+      } else if (m.role === 'assistant' && m.tool_calls && m.content) {
+        // 写操作前的分析说明（调用工具轮附带的正文）同样需要重放
+        msgs.push({ kind: 'text', text: m.content, predictions: [], routes: [] })
+      } else if (m.role === 'tool' && (m.display || 'card') !== 'silent') {
+        const card = buildCardMessage(m.card_type || '', m.payload)
+        if (card) msgs.push(card)
+      }
     }
     messages.value = msgs
     sessionTitle.value = data.title || ''
@@ -615,9 +744,13 @@ onBeforeUnmount(() => {
     clearTimeout(scrollTimer)
     scrollTimer = 0
   }
+  window.removeEventListener('dragover', preventWindowFileDrop)
+  window.removeEventListener('drop', preventWindowFileDrop)
 })
 
 onMounted(async () => {
+  window.addEventListener('dragover', preventWindowFileDrop)
+  window.addEventListener('drop', preventWindowFileDrop)
   try {
     // 挂载前侧边栏已发出的切换指令优先消费（跨页面点击历史 → 跳回工作台）
     if (sessionAction.value) {
@@ -625,8 +758,12 @@ onMounted(async () => {
       return
     }
     // 会话恢复：localStorage 的会话必须属于当前学生（列表校验），防止串学生恢复
-    if (!props.studentId) return
     const saved = Number(localStorage.getItem('agent_session_id') || 0)
+    if (!props.studentId) {
+      // 无画像会话（如“怎么生成画像”问答）不依赖学生列表，直接按会话归属校验恢复
+      if (saved) await loadHistory(saved)
+      return
+    }
     try {
       const data = await agentSessions(props.studentId)
       const items = data.items || []
@@ -649,6 +786,7 @@ onMounted(async () => {
 <style scoped>
 /* 对话面板：顶部对话标题 + 居中消息列 + 底部圆角输入坞 */
 .ap {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -770,29 +908,80 @@ onMounted(async () => {
 }
 .ap-attach-chip {
   max-width: 820px;
-  margin: 0 auto 6px;
+  margin: 0 auto 8px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  background: #f5f6f8;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #b9d4ff;
+  background: #f0f6ff;
+  box-shadow: 0 2px 8px rgba(31, 94, 208, 0.08);
+}
+.ap-attach-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: #1f2329;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.ap-attach-badge :deep(.el-icon) { font-size: 17px; }
+.ap-attach-info { flex: 1; min-width: 0; }
+.ap-attach-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1d4f9c;
+  line-height: 1.5;
+}
+.ap-attach-name {
+  font-size: 13px;
+  color: #1f2329;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.6;
+}
+.ap-attach-size {
+  margin-left: 6px;
+  font-size: 12px;
+  color: #667085;
+  font-weight: 400;
+}
+.ap-attach-remove {
+  border: 1px solid #c7ccd4;
+  border-radius: 999px;
+  background: #fff;
   color: var(--warm-text-secondary);
   font-size: 12px;
-}
-.ap-attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ap-attach-remove {
-  border: none;
-  background: transparent;
-  color: var(--warm-text-muted);
-  font-size: 15px;
   line-height: 1;
   cursor: pointer;
-  padding: 0 2px;
+  padding: 5px 10px;
+  flex-shrink: 0;
+  transition: border-color 0.12s ease, color 0.12s ease;
 }
-.ap-attach-remove:hover { color: var(--warm-text); }
-.ap-attach-trigger { padding: 0 2px; }
+.ap-attach-remove:hover { border-color: #1f2329; color: #1f2329; }
+.ap-attach-trigger {
+  height: 28px;
+  padding: 0 12px;
+  border-color: #cfd4dc;
+  background: #fff;
+  color: var(--warm-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+.ap-attach-trigger:hover:not(.is-disabled) {
+  border-color: #1f2329;
+  background: #f5f6f8;
+  color: #1f2329;
+}
+.ap-attach-trigger .ap-attach-icon {
+  margin-right: 4px;
+  font-size: 13px;
+}
 .ap-composer-box {
   max-width: 820px;
   margin: 0 auto;
@@ -838,7 +1027,6 @@ onMounted(async () => {
   flex-wrap: wrap;
   min-width: 0;
 }
-.ap-chip-lbl { font-size: 12px; color: #667085; }
 .ap-chip {
   font-size: 12px;
   line-height: 20px;
@@ -868,6 +1056,37 @@ onMounted(async () => {
 .ap-send-btn :deep(.el-icon) { font-size: 16px; }
 .ap-stop-btn { height: 32px; padding: 0 12px; font-size: 12px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
 .ap-stop-btn .el-icon { margin-right: 0; }
+
+/* 拖入简历遮罩：覆盖整个对话区，松开即投放 */
+.ap-drop-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(240, 246, 255, 0.86);
+  backdrop-filter: blur(2px);
+  border: 2px dashed #3b74d9;
+  border-radius: 12px;
+  pointer-events: none;
+}
+.ap-drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 22px 34px;
+  border-radius: 16px;
+  background: #fff;
+  border: 1px solid #b9d4ff;
+  box-shadow: 0 10px 28px rgba(31, 94, 208, 0.14);
+}
+.ap-drop-icon { font-size: 30px; color: #1f5ed0; }
+.ap-drop-title { font-size: 15px; font-weight: 600; color: #1f2329; }
+.ap-drop-desc { font-size: 12px; color: #667085; }
+.ap-drop-enter-active, .ap-drop-leave-active { transition: opacity 0.14s ease; }
+.ap-drop-enter-from, .ap-drop-leave-to { opacity: 0; }
 
 @media (max-width: 768px) {
   .ap-head { padding: 0 12px; }

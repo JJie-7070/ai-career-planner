@@ -2,7 +2,7 @@
 """原始简历与优化后文档的存储（阶段 C）。
 
 - 文件落 data/processed/resumes/（已被 .gitignore 排除），DB 只存元数据与相对路径
-- 原始简历不覆盖：每次上传/更新追加一条 resume_uploads；优化产物独立 docx
+- 原始简历不覆盖：每次上传/更新追加一条 resume_uploads；优化产物独立 docx + PDF
 - 删除学生时级联清理两张表与该学生目录
 """
 
@@ -34,14 +34,27 @@ CREATE TABLE IF NOT EXISTS resume_documents (
     source_upload_id INTEGER DEFAULT 0,
     output_path TEXT NOT NULL,
     diff_json TEXT NOT NULL,
+    pdf_path TEXT DEFAULT '',
+    pdf_status TEXT DEFAULT '',
+    pdf_error TEXT DEFAULT '',
     created_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_rd_student ON resume_documents(student_id, id);
 """
 
+_RESUME_DOCUMENT_MIGRATIONS = (
+    ("pdf_path", "TEXT DEFAULT ''"),
+    ("pdf_status", "TEXT DEFAULT ''"),
+    ("pdf_error", "TEXT DEFAULT ''"),
+)
+
 
 def ensure_resume_tables(conn) -> None:
     conn.executescript(RESUME_DDL)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(resume_documents)")}
+    for name, ddl in _RESUME_DOCUMENT_MIGRATIONS:
+        if name not in cols:
+            conn.execute(f"ALTER TABLE resume_documents ADD COLUMN {name} {ddl}")
 
 
 def _rel(path: Path) -> str:
@@ -122,23 +135,68 @@ def save_resume_document(
     source_upload_id: int,
     output_path: Path,
     diff: dict,
+    *,
+    pdf_path: Path | None = None,
+    pdf_status: str = "",
+    pdf_error: str = "",
 ) -> int:
     conn = get_conn()
     try:
         ensure_resume_tables(conn)
         cur = conn.execute(
             "INSERT INTO resume_documents"
-            " (student_id, job_code, template_id, source_upload_id, output_path, diff_json)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
+            " (student_id, job_code, template_id, source_upload_id, output_path, diff_json,"
+            "  pdf_path, pdf_status, pdf_error)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 int(student_id), job_code, template_id, int(source_upload_id or 0),
                 _rel(output_path), json.dumps(diff, ensure_ascii=False),
+                _rel(pdf_path) if pdf_path else "", pdf_status or "", str(pdf_error or "")[:300],
             ),
         )
         conn.commit()
         return int(cur.lastrowid)
     finally:
         conn.close()
+
+
+def update_resume_document_pdf(
+    doc_id: int,
+    pdf_path: Path | None,
+    pdf_status: str,
+    pdf_error: str = "",
+) -> dict | None:
+    """更新优化文档的 PDF 生成状态（重试生成后回写）。"""
+    conn = get_conn()
+    try:
+        ensure_resume_tables(conn)
+        cur = conn.execute(
+            "UPDATE resume_documents SET pdf_path = ?, pdf_status = ?, pdf_error = ? WHERE id = ?",
+            (
+                _rel(pdf_path) if pdf_path else "",
+                pdf_status or "",
+                str(pdf_error or "")[:300],
+                int(doc_id),
+            ),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            return None
+    finally:
+        conn.close()
+    return get_resume_document(doc_id)
+
+
+def _pdf_state(row: dict) -> dict:
+    """统一 PDF 状态口径：旧文档无字段时视为未生成。"""
+    pdf_path = row.get("pdf_path") or ""
+    available = bool(pdf_path) and abs_path(pdf_path).exists()
+    status = row.get("pdf_status") or ("ready" if available else "none")
+    return {
+        "pdf_status": status,
+        "pdf_available": available,
+        "pdf_error": row.get("pdf_error") or "",
+    }
 
 
 def _diff_counts(diff: dict) -> dict:
@@ -155,7 +213,8 @@ def list_resume_documents(student_id: int) -> list[dict]:
         ensure_resume_tables(conn)
         rows = conn.execute(
             "SELECT d.id, d.student_id, d.job_code, d.template_id, d.source_upload_id,"
-            " d.output_path, d.diff_json, d.created_at, j.职位名称, j.公司全称"
+            " d.output_path, d.diff_json, d.pdf_path, d.pdf_status, d.pdf_error, d.created_at,"
+            " j.职位名称, j.公司全称"
             " FROM resume_documents d LEFT JOIN jobs j ON j.职位编码 = d.job_code"
             " WHERE d.student_id = ? ORDER BY d.id DESC",
             (int(student_id),),
@@ -177,6 +236,7 @@ def list_resume_documents(student_id: int) -> list[dict]:
             "template_id": r["template_id"],
             "created_at": r["created_at"],
             **_diff_counts(diff),
+            **_pdf_state(dict(r)),
         })
     return items
 
@@ -187,7 +247,8 @@ def get_resume_document(doc_id: int) -> dict | None:
         ensure_resume_tables(conn)
         row = conn.execute(
             "SELECT d.id, d.student_id, d.job_code, d.template_id, d.source_upload_id,"
-            " d.output_path, d.diff_json, d.created_at, j.职位名称, j.公司全称, j.薪资范围"
+            " d.output_path, d.diff_json, d.pdf_path, d.pdf_status, d.pdf_error, d.created_at,"
+            " j.职位名称, j.公司全称, j.薪资范围"
             " FROM resume_documents d LEFT JOIN jobs j ON j.职位编码 = d.job_code WHERE d.id = ?",
             (int(doc_id),),
         ).fetchone()
@@ -203,6 +264,7 @@ def get_resume_document(doc_id: int) -> dict | None:
     data["diff"] = diff
     data["职位名称"] = data.get("职位名称") or data["job_code"]
     data["公司全称"] = data.get("公司全称") or ""
+    data.update(_pdf_state(data))
     return data
 
 

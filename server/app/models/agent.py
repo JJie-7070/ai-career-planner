@@ -82,9 +82,23 @@ class FollowupItem(BaseModel):
 
 
 class FollowupsBlock(BaseModel):
-    """最终回复末尾的后续操作块（LLM 可省略；解析失败静默降级为无 chips）。"""
+    """旧版后续操作块（fill/route 混合，保留解析兼容）。"""
 
     followups: list[FollowupItem] = Field(default_factory=list, max_length=3)
+
+
+class ReplyRouteItem(BaseModel):
+    """回复尾部的快捷跳转按钮。"""
+
+    label: str = Field(min_length=1, max_length=40)
+    route: str = Field(min_length=1, max_length=300)
+
+
+class ReplyActionsBlock(BaseModel):
+    """最终回复尾部的预测提问 + 快捷跳转块（解析失败静默降级为空）。"""
+
+    predictions: list[str] = Field(default_factory=list)
+    routes: list[ReplyRouteItem] = Field(default_factory=list)
 
 
 class TaskRef(BaseModel):

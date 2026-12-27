@@ -1,4 +1,4 @@
-# 后端镜像：FastAPI + uvicorn（Python 3.11）
+# 后端镜像：FastAPI + uvicorn（Python 3.11）+ LibreOffice（简历 PDF 导出）
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -6,6 +6,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
 WORKDIR /app
+
+# LibreOffice headless 与中文字体：用于将优化后的 docx 转为 PDF
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libreoffice-writer fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
 
 # 仅安装运行时依赖，不安装 pytest/pandas/训练依赖
 COPY requirements.txt ./

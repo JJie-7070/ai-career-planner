@@ -2,17 +2,58 @@
   <!-- 用户消息 -->
   <div v-if="m.kind === 'user'" class="ap-msg user">{{ m.text }}</div>
 
-  <!-- 助手文本（Markdown 渲染 + 回复下方快捷操作） -->
+  <!-- 助手文本（Markdown 分段渲染 + 预测提问 + 快捷跳转） -->
   <div v-else-if="m.kind === 'text'" class="ap-text-block">
     <div class="ap-msg bot md" v-html="renderMd(m.text)"></div>
-    <div v-if="m.followups && m.followups.length" class="ap-follow">
-      <span
-        v-for="(f, fi) in m.followups"
-        :key="fi"
-        class="chip follow-chip"
-        :title="f.type === 'route' ? '跳转页面' : '填入输入框'"
-        @click="$emit('followup', f)"
-      >{{ f.label }}</span>
+    <div v-if="m.predictions && m.predictions.length" class="ap-predict">
+      <div class="ap-predict-title">猜你想继续问</div>
+      <div v-for="(p, pi) in m.predictions" :key="pi" class="ap-predict-item">
+        <button
+          type="button"
+          class="ap-predict-main"
+          :disabled="sending"
+          @click="$emit('prediction', p)"
+        >
+          <span class="ap-predict-idx">{{ pi + 1 }}</span>
+          <span class="ap-predict-text">{{ p }}</span>
+        </button>
+        <div class="ap-predict-actions">
+          <button
+            type="button"
+            class="ap-predict-fill"
+            title="填入对话框"
+            aria-label="填入对话框"
+            :disabled="sending"
+            @click="$emit('prediction', p)"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7A2.5 2.5 0 0 1 17.5 16H10l-4.2 3.2a.5.5 0 0 1-.8-.4V16A2.5 2.5 0 0 1 4 13.5v-7Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="ap-predict-send"
+            title="立即发送"
+            aria-label="立即发送"
+            :disabled="sending"
+            @click="$emit('prediction-send', p)"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M5 12h14M13 6l6 6-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div v-if="m.routes && m.routes.length" class="ap-routes">
+      <span class="ap-routes-label">快捷前往</span>
+      <button
+        v-for="(r, ri) in m.routes"
+        :key="ri"
+        type="button"
+        class="ap-route-btn"
+        @click="$emit('route', r)"
+      >{{ r.label }}</button>
     </div>
   </div>
 
@@ -190,7 +231,7 @@ defineProps({
   m: { type: Object, required: true },
   sending: { type: Boolean, default: false },
 })
-defineEmits(['confirm', 'followup', 'pick-job'])
+defineEmits(['confirm', 'prediction', 'prediction-send', 'route', 'pick-job'])
 const router = useRouter()
 </script>
 
@@ -271,6 +312,18 @@ const router = useRouter()
 .ap-msg.md :deep(p) { margin: 8px 0; }
 .ap-msg.md :deep(p:first-child) { margin-top: 0; }
 .ap-msg.md :deep(p:last-child) { margin-bottom: 0; }
+.ap-msg.md :deep(h1), .ap-msg.md :deep(h2), .ap-msg.md :deep(h3) {
+  margin: 16px 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--warm-text);
+  line-height: 1.6;
+}
+.ap-msg.md :deep(h1:first-child), .ap-msg.md :deep(h2:first-child), .ap-msg.md :deep(h3:first-child) {
+  margin-top: 0;
+}
+.ap-msg.md :deep(strong) { font-weight: 600; color: var(--warm-text); }
+.ap-msg.md :deep(hr) { border: none; border-top: 1px solid #eef0f3; margin: 12px 0; }
 .ap-msg.md :deep(ul) { margin: 6px 0; padding-left: 22px; }
 .ap-msg.md :deep(ol) { margin: 6px 0; padding-left: 22px; }
 .ap-msg.md :deep(li) { margin: 3px 0; }
@@ -285,9 +338,121 @@ const router = useRouter()
 @keyframes ap-caret { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .ap-msg.streaming::after { animation: none; } }
 
-.ap-follow { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; padding-left: 0; }
-.follow-chip { font-size: 12px; line-height: 20px; border: 1px solid #e2e5ea; border-radius: 999px; padding: 5px 12px; color: var(--warm-text-secondary); cursor: pointer; background: #fff; transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease; }
-.follow-chip:hover { background: #eef1f4; color: var(--warm-text); border-color: #d5d9df; }
+.ap-predict {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 640px;
+}
+.ap-predict-title {
+  font-size: 12px;
+  color: #667085;
+  line-height: 1.5;
+}
+.ap-predict-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 1px solid #e2e5ea;
+  border-radius: 10px;
+  background: #fff;
+  padding: 6px 8px 6px 12px;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.ap-predict-item:hover {
+  background: #f5f7fa;
+  border-color: #cfd4dc;
+}
+.ap-predict-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--warm-text-secondary);
+  cursor: pointer;
+  font-family: inherit;
+}
+.ap-predict-main:hover:not(:disabled) { color: var(--warm-text); }
+.ap-predict-main:disabled { cursor: not-allowed; opacity: 0.6; }
+.ap-predict-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-predict-idx {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #f0f2f5;
+  color: #667085;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+  flex-shrink: 0;
+}
+.ap-predict-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.ap-predict-fill {
+  width: 26px;
+  height: 26px;
+  border: 1px solid #d5d9df;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--warm-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+.ap-predict-fill:hover:not(:disabled) { border-color: #1f2329; color: #1f2329; background: #f5f6f8; }
+.ap-predict-send {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: none;
+  background: #1f2329;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.12s ease;
+}
+.ap-predict-send:hover:not(:disabled) { background: #303640; }
+.ap-predict-fill:disabled, .ap-predict-send:disabled { cursor: not-allowed; opacity: 0.5; }
+.ap-routes {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ap-routes-label { font-size: 12px; color: #667085; }
+.ap-route-btn {
+  font-size: 12px;
+  line-height: 20px;
+  border: 1px solid #cfd4dc;
+  border-radius: 999px;
+  padding: 5px 12px;
+  color: var(--warm-text);
+  cursor: pointer;
+  background: #fff;
+  font-family: inherit;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.ap-route-btn:hover { background: #f5f6f8; border-color: #1f2329; }
 
 @media (max-width: 768px) {
   .ap-msg.user { max-width: 88%; }
