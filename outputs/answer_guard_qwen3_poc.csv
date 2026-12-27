@@ -1,0 +1,11 @@
+idx,text,raw_output,verdict,json_valid,latency_ms,device
+1,我熟悉 Java 集合与并发，做过订单系统优化，响应时间从 500ms 降到 200ms。,"{""verdict"": ""valid"", ""reason"": ""有效作答，包含技术细节和优化成果""}",valid,1,1750.2,cuda
+2,嗯嗯啊啊,"{""verdict"": ""valid"", ""reason"": ""纯语气词，无实际内容""}",valid,1,900.6,cuda
+3,怎么说着说着又没声音了？,"{""verdict"": ""valid"", ""reason"": ""在回答面试问题""}",valid,1,715.7,cuda
+4,不会,"{""verdict"": ""valid"", ""reason"": ""不会/不知道/跳过""}",valid,1,850.1,cuda
+5,那你还有时间一个星期。,"{""verdict"": ""valid"", ""reason"": ""确认时间""}",valid,1,630.9,cuda
+6,项目里处理过音频没声音的问题，最后定位是采样率不匹配。,"{""verdict"": ""valid"", ""reason"": ""项目处理音频问题，定位采样率不匹配""}",valid,1,999.4,cuda
+7,吃了吗今天天气好热,"{""verdict"": ""valid"", ""reason"": ""确认是否吃午饭并询问天气""}",valid,1,848.2,cuda
+8,我负责 MySQL 索引优化，把慢查询从 2 秒降到 300 毫秒。,"{""verdict"": ""valid"", ""reason"": ""有效回答，涉及索引优化和性能提升""}",valid,1,984.9,cuda
+9,那个那个那个就是那个,"{""verdict"": ""valid"", ""reason"": ""确认回答，包含明确内容""}",valid,1,788.5,cuda
+10,这个我看看,"{""verdict"": ""valid"", ""reason"": ""确认回答问题""}",valid,1,674.5,cuda

@@ -84,6 +84,7 @@
               <el-tag v-if="m.meta?.is_followup" size="small" type="warning" effect="plain">追问</el-tag>
               <span v-if="m.meta?.focus" class="focus-text">考察：{{ m.meta.focus }}</span>
             </div>
+            <div v-if="m.reaction" class="bubble-reaction">{{ m.reaction }}</div>
             <div class="bubble-text">{{ m.text }}</div>
           </div>
         </div>
@@ -173,7 +174,7 @@
           @click="call.toggleMute()"
         >{{ muted ? '取消静音' : '静音' }}</el-button>
         <el-button
-          v-if="phase === 'speaking' || playbackActive || browserSpeaking"
+          v-if="!closing && (phase === 'speaking' || playbackActive || browserSpeaking)"
           size="small"
           plain
           @click="call.sendInterrupt()"
@@ -189,17 +190,17 @@
           size="small"
           type="warning"
           plain
-          :disabled="!(phase === 'listening' || phase === 'speaking')"
+          :disabled="closing || !(phase === 'listening' || phase === 'speaking')"
           @click="skipQuestion"
         >不会，跳过</el-button>
-        <el-checkbox v-model="halfDuplexModel" size="small" class="half-toggle">播报时免打断（更稳）</el-checkbox>
+        <el-checkbox v-model="allowBargeInModel" size="small" class="half-toggle">允许播报时开口打断</el-checkbox>
       </div>
       <div class="dock-input-toggle">
         <el-button
           link
           size="small"
           type="primary"
-          :disabled="phase === 'finished' || phase === 'evaluating'"
+          :disabled="closing || phase === 'finished' || phase === 'evaluating'"
           @click="textPanelOpen = !textPanelOpen"
         >{{ textPanelOpen ? '收起打字输入' : '改用文字回答' }}</el-button>
       </div>
@@ -210,13 +211,13 @@
           :rows="2"
           resize="none"
           maxlength="4000"
-          :disabled="phase === 'finished' || phase === 'evaluating'"
+          :disabled="closing || phase === 'finished' || phase === 'evaluating'"
           placeholder="输入你的文字回答，回车或点击发送提交"
           @keydown.enter.exact.prevent="submitText"
         />
         <el-button
           type="primary"
-          :disabled="!textDraft.trim() || phase === 'finished' || phase === 'evaluating'"
+          :disabled="closing || !textDraft.trim() || phase === 'finished' || phase === 'evaluating'"
           @click="submitText"
         >{{ phase === 'speaking' ? '发送并打断' : '发送回答' }}</el-button>
       </div>
@@ -256,6 +257,7 @@ const total = computed(() => call.total.value)
 const seq = computed(() => call.seq.value)
 const answered = computed(() => call.answered.value)
 const muted = computed(() => call.muted.value)
+const closing = computed(() => call.closing.value)
 const halfDuplex = computed(() => call.halfDuplex.value)
 const messages = computed(() => call.messages.value)
 const partialText = computed(() => call.partialText.value)
@@ -279,10 +281,10 @@ watch(
   }
 )
 
-const halfDuplexModel = computed({
-  get: () => call.halfDuplex.value,
+const allowBargeInModel = computed({
+  get: () => !call.halfDuplex.value,
   set: (v) => {
-    if (!!v !== call.halfDuplex.value) call.toggleHalfDuplex()
+    if (!!v === call.halfDuplex.value) call.toggleHalfDuplex()
   },
 })
 
@@ -324,6 +326,7 @@ const stateText = computed(() => {
   if (call.reconnecting.value || call.connecting.value) return '连接中'
   if (call.phase.value === 'finished') return '已结束'
   if (call.phase.value === 'evaluating') return '正在生成评估'
+  if (closing.value) return '面试官正在收尾'
   if (call.phase.value === 'awaiting_finish') return '已完成全部题目'
   if (call.phase.value === 'awaiting_next') return '等待下一题'
   if (call.muted.value) return '已静音'
@@ -338,6 +341,7 @@ const stateText = computed(() => {
 const dockHint = computed(() => {
   if (call.phase.value === 'finished') return '面试已结束'
   if (call.phase.value === 'evaluating') return '评估生成中，请勿关闭页面'
+  if (closing.value) return '面试官正在收尾，稍候进入评估'
   if (call.phase.value === 'awaiting_finish') return '点击下方「生成面试评估」获取评分与逐题参考答法'
   if (call.phase.value === 'awaiting_next') return '可重试生成下一题，或改用文字/录音模式'
   if (call.muted.value) return '已静音，点击「取消静音」后继续语音作答'
@@ -348,7 +352,7 @@ const dockHint = computed(() => {
       return '回答已保存，正在准备下一题…'
     case 'speaking':
       return call.halfDuplex.value
-        ? '播报中（已开启播报时免打断）'
+        ? '播报中（开口不会打断，可点「打断播报」）'
         : '可随时开口打断，或点「打断播报」'
     default:
       return ''
@@ -488,6 +492,7 @@ onMounted(() => {
 }
 .bubble-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
 .focus-text { font-size: 12px; color: var(--warm-text-muted); }
+.bubble-reaction { color: var(--warm-text-secondary); margin-bottom: 4px; }
 .bubble-text { white-space: pre-wrap; }
 .user-bubble { background: #ecf3ff; }
 .user-text { white-space: pre-wrap; }

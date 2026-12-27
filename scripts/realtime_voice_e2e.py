@@ -110,6 +110,8 @@ async def recv_until_speaking_done(ws):
             question_at = loop.time()
         elif evt == "audio_end":
             audio_end_at = loop.time()
+            # 新协议：播报合成结束后由前端确认本地播放完成，服务端再切 listening
+            await ws.send(json.dumps({"event": "playback_done"}))
         elif evt == "session_state" and msg.get("phase") == "listening":
             listening_at = loop.time()
         elif evt == "error":

@@ -1,0 +1,4 @@
+label,precision,recall,f1-score,support
+valid,1.0,1.0,1.0,8
+noise,1.0,1.0,1.0,31
+accuracy,,,1.0,39

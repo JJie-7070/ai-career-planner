@@ -222,6 +222,7 @@
               <el-button v-if="tts.available.value" size="small" plain @click="speakQuestion">播放提问</el-button>
               <el-button v-if="tts.speaking.value" size="small" link @click="tts.stop()">停止播报</el-button>
             </div>
+            <div v-if="session.current_question.reaction" class="q-reaction">{{ session.current_question.reaction }}</div>
             <div class="q-text">{{ session.current_question.question }}</div>
           </div>
 
@@ -345,6 +346,7 @@ import InterviewResult from '../components/interview/InterviewResult.vue'
 import { buildTrendRows } from '../components/interview/interviewFormat'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
 import { useLiveSpeech, useTts, useWavRecorder } from '../composables/useSpeech'
+import { composeSpokenQuestion } from '../composables/realtimeSpeech'
 
 const MAX_QUESTIONS = 6
 const MAX_RECORD_SECONDS = 60
@@ -596,7 +598,7 @@ const speakQuestion = () => {
     ElMessage.info('当前环境没有可用中文播报音色，请直接阅读题目文字')
     return
   }
-  tts.speak(q.question)
+  tts.speak(composeSpokenQuestion(q.reaction, q.question))
 }
 
 const clearRecTimer = () => {
@@ -1058,6 +1060,7 @@ onBeforeUnmount(() => {
   background: #fff;
 }
 .q-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.q-reaction { margin-bottom: 6px; font-size: 14px; line-height: 1.8; color: var(--warm-text-secondary); }
 .q-text { font-size: 16px; line-height: 1.8; color: var(--warm-text); font-weight: 500; }
 .answered-box { margin-bottom: 12px; }
 .answered-turn { padding: 6px 0; border-bottom: 1px dashed #eef0f2; }

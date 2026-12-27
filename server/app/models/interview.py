@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 class InterviewQuestion(BaseModel):
     """面试官下一题输出（LLM 结构化校验）。"""
 
+    reaction: str = Field(default="", description="面试官对上一题回答的口语短回应（首题为简短开场白，20-60字）")
     question: str = Field(description="面试问题文本，一次只问一个问题")
     question_type: str = Field(default="技术", description="题目类型：技术 / 项目 / 综合 / HR")
     focus: str = Field(default="", description="考察主题或技能（尽量使用标准技能名，供薄弱项映射）")
@@ -78,3 +79,4 @@ class RealtimeClientEvent(BaseModel):
     event: str = Field(max_length=32, description="控制事件名")
     text: str = Field(default="", max_length=4000, description="文字兜底提交内容")
     muted: bool = Field(default=False, description="静音开关状态")
+    seq: int | None = Field(default=None, description="事件对应题号（播放完成/打断确认用）")

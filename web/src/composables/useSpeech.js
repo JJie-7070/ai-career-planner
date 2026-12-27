@@ -4,6 +4,28 @@
 // 录音优先使用 AudioWorklet 采集 PCM，旧浏览器降级 ScriptProcessorNode。
 import { ref } from 'vue'
 
+// 浏览器 TTS 音色缓存：避免 Chromium getVoices() 顺序随机导致回退播报音色每次不同。
+let preferredZhVoiceName = ''
+
+const pickZhVoice = (list) => {
+  const zhList = (list || []).filter((v) => (v.lang || '').toLowerCase().startsWith('zh'))
+  if (!zhList.length) return null
+  if (preferredZhVoiceName) {
+    const cached = zhList.find((v) => v.name === preferredZhVoiceName)
+    if (cached) return cached
+  }
+  const sorted = [...zhList].sort((a, b) => {
+    const al = (a.lang || '').toLowerCase()
+    const bl = (b.lang || '').toLowerCase()
+    const ac = al === 'zh-cn' ? 0 : 1
+    const bc = bl === 'zh-cn' ? 0 : 1
+    if (ac !== bc) return ac - bc
+    return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN')
+  })
+  preferredZhVoiceName = sorted[0].name || ''
+  return sorted[0]
+}
+
 export function useTts() {
   const supported = typeof window !== 'undefined' && !!window.speechSynthesis
   const speaking = ref(false)
@@ -66,9 +88,7 @@ export function useTts() {
       utter.lang = 'zh-CN'
       utter.rate = 1.05
       const list = voices.value.length ? voices.value : window.speechSynthesis.getVoices?.() || []
-      const zh =
-        list.find((v) => (v.lang || '').toLowerCase() === 'zh-cn') ||
-        list.find((v) => (v.lang || '').toLowerCase().startsWith('zh'))
+      const zh = pickZhVoice(list)
       if (!zh) {
         available.value = false
         speaking.value = false

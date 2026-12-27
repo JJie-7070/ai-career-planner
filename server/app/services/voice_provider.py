@@ -219,6 +219,10 @@ class TtsStream:
     async def start(self, text: str) -> None:
         raise NotImplementedError
 
+    def begin_cancel(self) -> None:
+        """同步标记取消（阻止回调继续产出），SDK 级取消由 cancel 异步完成。"""
+        return None
+
     async def cancel(self) -> None:
         raise NotImplementedError
 
@@ -329,8 +333,11 @@ class DashScopeTtsStream(TtsStream):
         self._done_queued = False
         threading.Thread(target=self._worker, args=(text,), daemon=True).start()
 
-    async def cancel(self) -> None:
+    def begin_cancel(self) -> None:
         self._cancelled = True
+
+    async def cancel(self) -> None:
+        self.begin_cancel()
         if self._synth is None or self._finished:
             return
         try:

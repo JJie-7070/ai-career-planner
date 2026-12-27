@@ -30,6 +30,7 @@ from server.app.services.interview import (
     submit_answer,
 )
 from server.app.services.interview_realtime import RealtimeCall
+from server.app.services import interview_realtime as realtime_mod
 
 ANSWER = "我熟悉 Java 集合与并发，做过订单系统优化，响应时间从 500ms 降到 200ms。"
 ANSWER2 = "项目里我负责 MySQL 索引优化，把慢查询从 2 秒降到 300 毫秒。"
@@ -90,6 +91,7 @@ def _fake_llm(stats: dict | None = None, question_delay: float = 0.0):
             counter["n"] += 1
             stats["question"] += 1
             return InterviewQuestion(
+                reaction="开场白：我们开始吧。" if counter["n"] == 1 else f"你提到第 {counter['n'] - 1} 题的要点，我们继续。",
                 question=f"第 {counter['n']} 题：请结合项目谈谈你的实现？",
                 question_type="项目",
                 focus="Java",
@@ -199,10 +201,13 @@ class FakeTtsStream(voice_provider.TtsStream):
         except asyncio.CancelledError:
             raise
 
-    async def cancel(self) -> None:
+    def begin_cancel(self) -> None:
         self.cancelled = True
         if self._task is not None and not self._task.done():
             self._task.cancel()
+
+    async def cancel(self) -> None:
+        self.begin_cancel()
         self.queue.put_nowait(("done", None))
 
 
@@ -422,6 +427,7 @@ def test_realtime_voice_turn_pipeline_and_finish(seeded, monkeypatch):
         end1 = await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
         assert end1["fallback"] is False
         assert len(ws.sent_bytes) >= 2
+        ws.push_json({"event": "playback_done", "seq": 1})
         listening = await _wait_event(
             ws, "session_state", pred=lambda m: m.get("phase") == "listening" and m.get("asr") is True
         )
@@ -439,6 +445,7 @@ def test_realtime_voice_turn_pipeline_and_finish(seeded, monkeypatch):
         fb = await _wait_event(ws, "feedback", pred=lambda m: m.get("seq") == 1)
         assert fb["feedback"]["comment"]
         await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 2)
+        ws.push_json({"event": "playback_done", "seq": 2})
         # 挂断评估
         ws.push_json({"event": "finish"})
         ev = await _wait_event(ws, "evaluation_ready", timeout=8)
@@ -507,6 +514,231 @@ def test_realtime_barge_in_keeps_same_question(seeded, monkeypatch):
     asyncio.run(scenario())
 
 
+def test_realtime_waits_for_playback_done_before_listening(seeded, monkeypatch):
+    env = FakeVoiceEnv()
+    _patch_voice(monkeypatch, env)
+    sid = _make_session(seeded, monkeypatch)
+    uid = seeded["student_id"]
+
+    async def scenario():
+        ws, call, task = await _start_call(sid, uid)
+        await _wait_event(ws, "question")
+        await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
+        await asyncio.sleep(0.15)
+        assert not any(
+            m.get("event") == "session_state" and m.get("phase") == "listening"
+            for m in ws.sent_texts
+        )
+        ws.push_json({"event": "playback_done", "seq": 1})
+        listening = await _wait_event(
+            ws, "session_state", pred=lambda m: m.get("phase") == "listening"
+        )
+        assert listening["seq"] == 1
+        await _stop_call(ws, task)
+
+    asyncio.run(scenario())
+
+
+def test_realtime_manual_interrupt_during_playback_tail(seeded, monkeypatch):
+    env = FakeVoiceEnv()
+    _patch_voice(monkeypatch, env)
+    sid = _make_session(seeded, monkeypatch)
+    uid = seeded["student_id"]
+
+    async def scenario():
+        ws, call, task = await _start_call(sid, uid)
+        await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
+        mark = len(ws.sent_texts)
+        ws.push_json({"event": "interrupt"})
+        listening = await _wait_event(
+            ws, "session_state", start=mark, pred=lambda m: m.get("phase") == "listening"
+        )
+        assert listening["seq"] == 1
+        assert not any(
+            m.get("event") == "audio_end" for m in ws.sent_texts[mark:]
+        )
+        await _stop_call(ws, task)
+
+    asyncio.run(scenario())
+
+
+def test_realtime_answer_guard_blocks_noise_transcript(seeded, monkeypatch):
+    env = FakeVoiceEnv(asr_texts=["怎么不播了？", ANSWER])
+    _patch_voice(monkeypatch, env)
+    sid = _make_session(seeded, monkeypatch)
+    uid = seeded["student_id"]
+
+    async def scenario():
+        ws, call, task = await _start_call(sid, uid)
+        await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
+        ws.push_json({"event": "playback_done", "seq": 1})
+        await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening")
+        ws.push_bytes(b"\x01\x02" * 1200)
+        ws.push_json({"event": "speech_end"})
+        empty_final = await _wait_event(ws, "asr_final", pred=lambda m: m.get("text") == "")
+        assert empty_final["duration_ms"] >= 0
+        err = await _wait_event(ws, "error", pred=lambda m: m.get("code") == "asr_unusable")
+        assert err["fallback"] == "text"
+        assert not any(m.get("event") == "turn_saved" for m in ws.sent_texts)
+        await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening")
+        await asyncio.sleep(0.05)
+        ws.push_bytes(b"\x03\x04" * 1200)
+        ws.push_json({"event": "speech_end"})
+        final = await _wait_event(ws, "asr_final", pred=lambda m: m.get("text") == ANSWER)
+        assert final["text"] == ANSWER
+        saved = await _wait_event(ws, "turn_saved", pred=lambda m: m.get("seq") == 1)
+        assert saved["answered"] == 1
+        await _stop_call(ws, task)
+
+    asyncio.run(scenario())
+    conn = get_conn()
+    try:
+        meta = conn.execute(
+            "SELECT meta_json FROM interview_turns WHERE session_id = ? AND seq = 1", (sid,)
+        ).fetchone()[0]
+        assert '"guard"' in meta and '"verdict": "valid"' in meta
+    finally:
+        conn.close()
+
+
+def test_realtime_warm_connection_idle_discarded(seeded, monkeypatch):
+    monkeypatch.setattr(realtime_mod, "TTS_WARM_IDLE_MAX", 0.01)
+    env = FakeVoiceEnv()
+    _patch_voice(monkeypatch, env)
+    sid = _make_session(seeded, monkeypatch)
+    uid = seeded["student_id"]
+
+    async def scenario():
+        ws, call, task = await _start_call(sid, uid)
+        await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
+        ws.push_json({"event": "playback_done", "seq": 1})
+        await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening")
+        await asyncio.sleep(0.05)
+        assert len(env.warmups) == 1
+        ws.push_bytes(b"\x01\x02" * 1200)
+        ws.push_json({"event": "speech_end"})
+        await _wait_event(ws, "question", pred=lambda m: m.get("seq") == 2)
+        await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 2)
+        assert env.warmups[0].text == ""  # 过期预热连接不应被下一题复用
+        await _stop_call(ws, task)
+
+    asyncio.run(scenario())
+
+
+def test_realtime_reaction_persisted_and_spoken(seeded, monkeypatch):
+    env = FakeVoiceEnv()
+    _patch_voice(monkeypatch, env)
+    calls = {"n": 0}
+    base = _fake_llm()
+
+    def fake_chat_json(prompt, model_cls, **kw):
+        if model_cls is InterviewQuestion:
+            calls["n"] += 1
+            n = calls["n"]
+            reaction = "开场白：我们开始吧。" if n == 1 else f"你提到第 {n - 1} 题的要点，我们继续。"
+            return InterviewQuestion(
+                reaction=reaction,
+                question=f"第 {n} 题：请结合项目谈谈你的实现？",
+                question_type="项目",
+                focus="Java",
+                is_followup=False,
+            ), {}
+        return base(prompt, model_cls, **kw)
+
+    monkeypatch.setattr(interview_mod, "chat_json", fake_chat_json)
+    data = create_session(seeded["student_id"], "CC_JAVA", "technical")
+    sid = int(data["session_id"])
+    uid = seeded["student_id"]
+    assert data["current_question"]["reaction"] == "开场白：我们开始吧。"
+
+    async def scenario():
+        ws, call, task = await _start_call(sid, uid)
+        q1 = await _wait_event(ws, "question")
+        assert q1["reaction"] == "开场白：我们开始吧。"
+        await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
+        assert any("开场白：我们开始吧" in s.text for s in env.tts_streams)
+        ws.push_json({"event": "playback_done", "seq": 1})
+        await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening")
+        ws.push_bytes(b"\x01\x02" * 1200)
+        ws.push_json({"event": "speech_end"})
+        await _wait_event(ws, "turn_saved", pred=lambda m: m.get("seq") == 1)
+        q2 = await _wait_event(ws, "question", pred=lambda m: m.get("seq") == 2)
+        assert q2["reaction"].startswith("你提到第 1 题")
+        await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 2)
+        assert any("你提到第 1 题" in s.text and "第 2 题" in s.text for s in env.tts_streams)
+        await _stop_call(ws, task)
+
+    asyncio.run(scenario())
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT seq, reaction FROM interview_turns WHERE session_id = ? ORDER BY seq", (sid,)
+        ).fetchall()
+        assert rows[0]["reaction"] == "开场白：我们开始吧。"
+        assert rows[1]["reaction"].startswith("你提到第 1 题")
+    finally:
+        conn.close()
+
+
+def test_interview_reaction_fallback_and_skip(seeded, monkeypatch):
+    base = _fake_llm()
+    counter = {"n": 0}
+
+    def empty_reaction(prompt, model_cls, **kw):
+        if model_cls is InterviewQuestion:
+            counter["n"] += 1
+            return InterviewQuestion(
+                reaction="",
+                question=f"第 {counter['n']} 题：请结合项目谈谈你的实现？",
+                question_type="项目",
+                focus="Java",
+                is_followup=False,
+            ), {}
+        return base(prompt, model_cls, **kw)
+
+    monkeypatch.setattr(interview_mod, "chat_json", empty_reaction)
+    data = create_session(seeded["student_id"], "CC_JAVA", "technical")
+    sid = int(data["session_id"])
+    uid = seeded["student_id"]
+    assert data["current_question"]["reaction"] == interview_mod.OPENING_REACTION
+    submit_answer(sid, uid, ANSWER, 5, want_feedback=False)
+    payload = interview_mod.session_payload(sid, uid)
+    assert payload["current_question"]["reaction"] == interview_mod.FALLBACK_NEXT_REACTION
+    submit_answer(sid, uid, "", 0, skipped=True, want_feedback=False)
+    payload2 = interview_mod.session_payload(sid, uid)
+    assert payload2["current_question"]["reaction"] == interview_mod.FALLBACK_SKIP_REACTION
+
+
+def test_realtime_closing_after_all_questions(seeded, monkeypatch):
+    env = FakeVoiceEnv()
+    _patch_voice(monkeypatch, env)
+    monkeypatch.setattr(interview_mod, "MAX_QUESTIONS", 1)
+    monkeypatch.setattr(interview_mod, "chat_json", _fake_llm())
+    sid = int(create_session(seeded["student_id"], "CC_JAVA", "technical")["session_id"])
+    uid = seeded["student_id"]
+
+    async def scenario():
+        ws, call, task = await _start_call(sid, uid)
+        await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
+        ws.push_json({"event": "playback_done", "seq": 1})
+        await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening")
+        ws.push_bytes(b"\x01\x02" * 1200)
+        ws.push_json({"event": "speech_end"})
+        await _wait_event(ws, "turn_saved", pred=lambda m: m.get("seq") == 1)
+        closing = await _wait_event(ws, "closing")
+        assert closing["text"] == interview_mod.CLOSING_LINE
+        await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 0)
+        assert any(interview_mod.CLOSING_LINE in s.text for s in env.tts_streams)
+        ws.push_json({"event": "playback_done", "seq": 0})
+        state = await _wait_event(
+            ws, "session_state", pred=lambda m: m.get("phase") == "awaiting_finish"
+        )
+        assert state["closing"] is False
+        await _stop_call(ws, task)
+
+    asyncio.run(scenario())
+
+
 def test_realtime_interrupt_during_thinking_is_ignored(seeded, monkeypatch):
     env = FakeVoiceEnv()
     _patch_voice(monkeypatch, env)
@@ -516,6 +748,7 @@ def test_realtime_interrupt_during_thinking_is_ignored(seeded, monkeypatch):
     async def scenario():
         ws, call, task = await _start_call(sid, uid)
         await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
+        ws.push_json({"event": "playback_done", "seq": 1})
         await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening")
         ws.push_bytes(b"\x01\x02" * 1600)
         ws.push_json({"event": "speech_end"})
@@ -548,6 +781,7 @@ def test_realtime_skip_and_text_submit(seeded, monkeypatch):
     async def scenario():
         ws, call, task = await _start_call(sid, uid)
         await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
+        ws.push_json({"event": "playback_done", "seq": 1})
         await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening")
         # 跳过本题
         ws.push_json({"event": "skip"})
@@ -555,6 +789,7 @@ def test_realtime_skip_and_text_submit(seeded, monkeypatch):
         assert saved["skipped"] is True
         await _wait_event(ws, "question", pred=lambda m: m.get("seq") == 2)
         await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 2)
+        ws.push_json({"event": "playback_done", "seq": 2})
         await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening" and m.get("seq") == 2)
         # 文字兜底提交
         ws.push_json({"event": "text_submit", "text": "我是通过文字提交的回答"})
@@ -588,6 +823,7 @@ def test_realtime_tts_prewarm_reused_for_next_question(seeded, monkeypatch):
     async def scenario():
         ws, call, task = await _start_call(sid, uid)
         await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
+        ws.push_json({"event": "playback_done", "seq": 1})
         await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening")
         await asyncio.sleep(0.05)
         assert len(env.warmups) == 1  # 进入倾听阶段即预热下一题语音连接
@@ -648,6 +884,7 @@ def test_realtime_tts_unavailable_falls_back_to_browser(seeded, monkeypatch):
         end = await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
         assert end["fallback"] is True
         assert ws.sent_bytes == []
+        ws.push_json({"event": "playback_done", "seq": 1})
         await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening")
         ws.push_bytes(b"\x01\x02" * 1200)
         ws.push_json({"event": "speech_end"})
@@ -655,6 +892,13 @@ def test_realtime_tts_unavailable_falls_back_to_browser(seeded, monkeypatch):
         await _stop_call(ws, task)
 
     asyncio.run(scenario())
+    conn = get_conn()
+    try:
+        meta = conn.execute("SELECT tts_meta_json FROM interview_sessions WHERE id = ?", (sid,)).fetchone()[0]
+        assert '"provider": "browser"' in meta and '"fallback": true' in meta
+        assert "tts_unavailable" in meta
+    finally:
+        conn.close()
 
 
 def test_realtime_tts_start_failure_falls_back(seeded, monkeypatch):
@@ -670,6 +914,7 @@ def test_realtime_tts_start_failure_falls_back(seeded, monkeypatch):
         end = await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
         assert end["fallback"] is True
         assert ws.sent_bytes == []
+        ws.push_json({"event": "playback_done", "seq": 1})
         await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening")
         await _stop_call(ws, task)
 
@@ -685,6 +930,7 @@ def test_realtime_asr_unavailable_allows_text_fallback(seeded, monkeypatch):
     async def scenario():
         ws, call, task = await _start_call(sid, uid)
         await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
+        ws.push_json({"event": "playback_done", "seq": 1})
         err = await _wait_event(ws, "error", pred=lambda m: m.get("code") == "asr_unavailable")
         assert err["fallback"] == "text"
         ws.push_json({"event": "text_submit", "text": "没有语音识别时的文字回答"})
@@ -705,6 +951,7 @@ def test_realtime_empty_asr_returns_to_listening(seeded, monkeypatch):
     async def scenario():
         ws, call, task = await _start_call(sid, uid)
         await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
+        ws.push_json({"event": "playback_done", "seq": 1})
         await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening")
         ws.push_bytes(b"\x01\x02" * 1200)
         ws.push_json({"event": "speech_end"})
@@ -739,6 +986,7 @@ def test_realtime_resume_announces_current_question_without_regenerating(seeded,
         q = await _wait_event(ws, "question")
         assert q["seq"] == 2
         await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 2)
+        ws.push_json({"event": "playback_done", "seq": 2})
         await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening" and m.get("answered") == 1)
         await _stop_call(ws, task)
 
@@ -786,6 +1034,7 @@ def test_realtime_next_question_failure_and_retry(seeded, monkeypatch):
     async def scenario():
         ws, call, task = await _start_call(sid, uid)
         await _wait_event(ws, "audio_end", pred=lambda m: m.get("seq") == 1)
+        ws.push_json({"event": "playback_done", "seq": 1})
         await _wait_event(ws, "session_state", pred=lambda m: m.get("phase") == "listening")
         ws.push_bytes(b"\x01\x02" * 1200)
         ws.push_json({"event": "speech_end"})
@@ -830,7 +1079,7 @@ def test_realtime_columns_light_migration(seeded):
         scols = {r[1] for r in conn.execute("PRAGMA table_info(interview_sessions)")}
         tcols = {r[1] for r in conn.execute("PRAGMA table_info(interview_turns)")}
         assert "voice_engine" in scols and "difficulty" in scols
-        assert {"answer_source", "meta_json", "skipped", "feedback_json"} <= tcols
+        assert {"answer_source", "meta_json", "skipped", "feedback_json", "reaction"} <= tcols
     finally:
         conn.close()
 

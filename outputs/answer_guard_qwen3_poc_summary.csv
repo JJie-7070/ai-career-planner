@@ -1,0 +1,2 @@
+device,load_s,n,avg_ms,p95_ms,max_ms,json_valid_rate,peak_mem_mb
+cuda,9.11,10,914.3,1750.2,1750.2,1.0,1183.9

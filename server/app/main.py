@@ -46,6 +46,16 @@ async def lifespan(_app: FastAPI):
             _startup_logger.info("数据库迁移已应用：%s", applied)
     except Exception as exc:  # noqa: BLE001 迁移失败不阻断启动，由日志暴露
         _startup_logger.error("数据库迁移失败：%s: %s", type(exc).__name__, exc)
+    try:
+        from server.app.core.config import get_env  # noqa: PLC0415
+
+        if get_env("ANSWER_GUARD_MODE", "qwen3").lower() in ("shadow", "qwen3"):
+            from server.app.services import answer_guard_qwen3  # noqa: PLC0415
+
+            answer_guard_qwen3.warmup()
+            _startup_logger.info("回答守卫 Qwen3 模型后台预加载已触发")
+    except Exception as exc:  # noqa: BLE001 预加载失败不阻断启动
+        _startup_logger.warning("回答守卫 Qwen3 预加载触发失败：%s: %s", type(exc).__name__, exc)
     yield
 
 

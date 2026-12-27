@@ -123,6 +123,7 @@ CREATE TABLE IF NOT EXISTS interview_turns (
     question_type TEXT DEFAULT '',
     focus TEXT DEFAULT '',
     is_followup INTEGER DEFAULT 0,
+    reaction TEXT DEFAULT '',
     answer_text TEXT DEFAULT '',
     duration_s REAL DEFAULT 0,
     skipped INTEGER DEFAULT 0,
@@ -156,6 +157,8 @@ def ensure_interview_tables(conn) -> None:
         conn.execute("ALTER TABLE interview_sessions ADD COLUMN difficulty TEXT DEFAULT 'standard'")
     if "voice_engine" not in scols:
         conn.execute("ALTER TABLE interview_sessions ADD COLUMN voice_engine TEXT DEFAULT 'classic'")
+    if "tts_meta_json" not in scols:
+        conn.execute("ALTER TABLE interview_sessions ADD COLUMN tts_meta_json TEXT DEFAULT ''")
     tcols = {r[1] for r in conn.execute("PRAGMA table_info(interview_turns)")}
     if "skipped" not in tcols:
         conn.execute("ALTER TABLE interview_turns ADD COLUMN skipped INTEGER DEFAULT 0")
@@ -165,6 +168,8 @@ def ensure_interview_tables(conn) -> None:
         conn.execute("ALTER TABLE interview_turns ADD COLUMN answer_source TEXT DEFAULT 'text'")
     if "meta_json" not in tcols:
         conn.execute("ALTER TABLE interview_turns ADD COLUMN meta_json TEXT DEFAULT ''")
+    if "reaction" not in tcols:
+        conn.execute("ALTER TABLE interview_turns ADD COLUMN reaction TEXT DEFAULT ''")
 
 
 def _now() -> str:
@@ -288,14 +293,25 @@ def _context_prompt(ctx: dict, mode: str, difficulty: str = "standard") -> str:
     )
 
 
+OPENING_REACTION = "你好，我是今天的 AI 模拟面试官，我们开始吧。"
+CLOSING_LINE = "好，今天的问题到这里，我先为你整理评估结果。"
+FALLBACK_NEXT_REACTION = "好，我们继续下一题。"
+FALLBACK_SKIP_REACTION = "没关系，这道题先跳过，我们换一个更基础的题。"
+
 QUESTIONER_SYSTEM = (
-    "你是计算机类大学生的模拟面试官，按给定面试类型、面试深度与目标岗位出题，一次只问一个问题。\n"
-    "要求：问题具体、面向该岗位真实考察点；结合学生简历/技能追问细节，避免连续重复同一话题；"
-    "不要输出答案、不要点评、不要一次问多个问题。\n"
-    "题目类型 question_type 只能取：技术 / 项目 / 综合 / HR。\n"
-    "focus 填写该题考察的技能或主题（尽量用标准技能名，如 Java、MySQL、Spring Boot、项目复盘）。\n"
-    "综合面以综合/HR/行为题为主；行为题围绕 STAR（情境-任务-行动-结果）追问；技术/项目题可要求按背景-难点-方案-结果-反思组织。\n"
-    "若标记 is_followup=true，必须是对上一题回答的追问；服务端有追问次数与总题数上限，达到上限或提示已用尽时必须换新主题，is_followup 必须为 false。\n"
+    "你是面向计算机类大学生的 AI 模拟面试官，风格自然、克制、专业，像真实技术面试官一样对话，"
+    "按给定面试类型、面试深度与目标岗位出题，一次只问一个问题。\n"
+    "要求：\n"
+    "1. reaction：先对上一题回答做一句口语化短回应（20-60字），必须引用学生回答中的真实内容，"
+    "指出一个具体亮点或缺口，再自然引出下一题；不得空泛表扬、不得编造学生没说过的经历、不得报分数或透露评分标准。\n"
+    "2. 首题没有上一题回答时，reaction 输出一句简短自然的开场白，体现 AI 模拟面试官身份，不夸张、不伪装真人。\n"
+    "3. 上一题标记不会或回答明显薄弱时，reaction 先简短安抚/过渡，下一题换更基础的主题，不要连续施压。\n"
+    "4. 问题具体、面向该岗位真实考察点；结合学生简历/技能与上一题回答追问细节，避免连续重复同一话题；"
+    "不要输出答案、不要一次问多个问题。\n"
+    "5. 题目类型 question_type 只能取：技术 / 项目 / 综合 / HR。\n"
+    "6. focus 填写该题考察的技能或主题（尽量用标准技能名，如 Java、MySQL、Spring Boot、项目复盘）。\n"
+    "7. 综合面以综合/HR/行为题为主；行为题围绕 STAR（情境-任务-行动-结果）追问；技术/项目题可要求按背景-难点-方案-结果-反思组织。\n"
+    "8. 若标记 is_followup=true，必须是对上一题回答的追问；服务端有追问次数与总题数上限，达到上限或提示已用尽时必须换新主题，is_followup 必须为 false。\n"
     "只输出符合 schema 的 JSON 对象。"
 )
 
@@ -343,17 +359,32 @@ def _format_history(turns: list[dict], clip: int = 600) -> str:
     return "\n".join(lines) if lines else "（尚无已回答记录，这是开场第一题）"
 
 
+def compose_spoken_text(reaction: str, question: str) -> str:
+    """把面试官口语回应与题目拼成一段自然播报文本（reaction 为空时只播题目）。"""
+    r = " ".join((reaction or "").split())
+    q = " ".join((question or "").split())
+    if not r:
+        return q
+    if r[-1] not in "。！？!?…":
+        r += "。"
+    return f"{r} {q}".strip() if q else r
+
+
 def _adaptive_hint(turns: list[dict]) -> str:
-    answered = [t for t in turns if (t.get("answer_text") or "").strip() and not t.get("skipped")]
-    if not answered:
-        return "开场题按面试深度正常出题，先让候选人进入状态。"
-    last = answered[-1]
+    last = next(
+        (t for t in reversed(turns) if (t.get("answer_text") or "").strip() or t.get("skipped")),
+        None,
+    )
+    if last is None:
+        return "开场题：reaction 写一句简短自然开场白，question 按面试深度正常出题，先让候选人进入状态。"
+    if last.get("skipped"):
+        return "上一题学生标记不会：reaction 先简短安抚过渡，下一题换更基础的主题，避免连续施压。"
     text = last.get("answer_text") or ""
     if len(text) < 60 or re.search(r"(不会|没做过|不清楚|忘了|不了解)", text):
-        return "学生上一题回答较薄弱或表示不会：下一题优先降低单点难度或换一个更基础的主题，避免连续施压。"
+        return "学生上一题回答较薄弱或表示不会：reaction 先简短安抚过渡，下一题降低单点难度或换更基础主题，避免连续施压。"
     if len(text) >= 150:
-        return "学生上一题回答较充分：可针对关键细节继续深入，或切换到更高阶的相关主题。"
-    return "学生上一题回答长度适中：可按面试深度继续追问一层或切换相关主题。"
+        return "学生上一题回答较充分：reaction 先点出一个具体亮点，并优先针对关键细节追问一层，或切换到更高阶的相关主题。"
+    return "学生上一题回答长度适中：reaction 需引用回答中的具体内容，可按面试深度继续追问一层或切换相关主题。"
 
 
 def _question_too_similar(question: str, history: list[str]) -> bool:
@@ -381,6 +412,22 @@ def _generate_question(
 ) -> InterviewQuestion:
     asked = len(turns)
     at_cap = followup_used >= MAX_FOLLOWUPS
+    last_answered = next(
+        (t for t in reversed(turns) if (t.get("answer_text") or "").strip() or t.get("skipped")),
+        None,
+    )
+    if last_answered is None:
+        last_answer_text = "（这是开场第一题，没有上一题回答）"
+    elif last_answered.get("skipped"):
+        last_answer_text = "（学生标记不会，未作答）"
+    else:
+        last_answer_text = (last_answered.get("answer_text") or "")[:800]
+    reaction_rule = (
+        "这是开场第一题：reaction 输出一句 20-40 字自然开场白，体现 AI 模拟面试官身份，不夸张、不伪装真人。"
+        if last_answered is None
+        else "必须输出 20-60 字口语回应 reaction，引用上一题回答中的具体内容（一个亮点或缺口），再自然引出下一题；"
+        "不得空泛表扬、不得编造学生没说过的经历、不得报分数或透露评分标准。"
+    )
     hints = _portrait_skills(ctx.get("portrait") or {})[:5]
     last_focus = next((t.get("focus") for t in reversed(turns) if t.get("focus")), "")
     if last_focus:
@@ -402,11 +449,13 @@ def _generate_question(
         _context_prompt(ctx, mode, difficulty)
         + f"\n## 面试进度\n已提问 {asked} / 最多 {max_questions} 题；已使用追问 {followup_used} / {MAX_FOLLOWUPS} 次。\n"
         + f"## 节奏建议\n{_adaptive_hint(turns)}\n"
+        + f"## 上一题回答（用于生成 reaction）\n{last_answer_text}\n"
+        + f"## reaction 要求\n{reaction_rule}\n"
         + cap_text
         + bank_text
         + "## 历史问答\n" + _format_history(turns) + "\n\n"
-        + "## 输出\n请给出下一题，输出 JSON："
-        + '{"question": str, "question_type": "技术|项目|综合|HR", "focus": str, "is_followup": bool}'
+        + "## 输出\n请给出面试官口语回应与下一题，输出 JSON："
+        + '{"reaction": str, "question": str, "question_type": "技术|项目|综合|HR", "focus": str, "is_followup": bool}'
     )
     question: InterviewQuestion | None = None
     history_questions = [
@@ -433,13 +482,27 @@ def _generate_question(
                 "必须换一个不同主题或不同考察点，is_followup 必须为 false，不要重复相似问法。"
             )
             continue
+        if not (question.reaction or "").strip() and attempt < 2:
+            retry_reason = (
+                "\n你刚才没有输出 reaction。必须按 reaction 要求补上非空口语回应，再输出下一题。"
+            )
+            continue
         break
     assert question is not None
     qtype = (question.question_type or "").strip()
     if qtype not in QUESTION_TYPES:
         qtype = "综合" if mode == "general" else "技术"
     is_followup = bool(question.is_followup) and not at_cap
+    reaction = " ".join((question.reaction or "").split())[:120]
+    if not reaction:
+        if last_answered is None:
+            reaction = OPENING_REACTION
+        elif last_answered.get("skipped"):
+            reaction = FALLBACK_SKIP_REACTION
+        else:
+            reaction = FALLBACK_NEXT_REACTION
     return question.model_copy(update={
+        "reaction": reaction,
         "question": (question.question or "").strip(),
         "question_type": qtype,
         "focus": (question.focus or "").strip()[:40],
@@ -484,7 +547,7 @@ def _generate_feedback(
 
 def _turn_rows(conn, session_id: int) -> list[dict]:
     rows = conn.execute(
-        "SELECT id, seq, question, question_type, focus, is_followup, answer_text, duration_s,"
+        "SELECT id, seq, question, question_type, focus, is_followup, reaction, answer_text, duration_s,"
         " skipped, feedback_json, answer_source, created_at"
         " FROM interview_turns WHERE session_id = ? ORDER BY seq, id",
         (int(session_id),),
@@ -514,6 +577,7 @@ def _require_owned(session_id: int, student_id: int) -> dict:
 def _turn_payload(t: dict, include_answer: bool = True) -> dict:
     item = {
         "seq": t["seq"],
+        "reaction": t.get("reaction") or "",
         "question": t["question"],
         "question_type": t["question_type"],
         "focus": t["focus"],
@@ -597,9 +661,9 @@ def create_session(
         )
         session_id = int(cur.lastrowid)
         conn.execute(
-            "INSERT INTO interview_turns (session_id, seq, question, question_type, focus, is_followup)"
-            " VALUES (?, 1, ?, ?, ?, 0)",
-            (session_id, question.question, question.question_type, question.focus),
+            "INSERT INTO interview_turns (session_id, seq, question, question_type, focus, is_followup, reaction)"
+            " VALUES (?, 1, ?, ?, ?, 0, ?)",
+            (session_id, question.question, question.question_type, question.focus, question.reaction),
         )
         conn.commit()
     finally:
@@ -637,9 +701,9 @@ def _insert_next_turn(session: dict, student_id: int) -> dict:
             is_followup = bool(q.is_followup) and used_now < MAX_FOLLOWUPS
             next_seq = max((t["seq"] for t in latest), default=0) + 1
             conn.execute(
-                "INSERT INTO interview_turns (session_id, seq, question, question_type, focus, is_followup)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (session["id"], next_seq, q.question, q.question_type, q.focus, 1 if is_followup else 0),
+                "INSERT INTO interview_turns (session_id, seq, question, question_type, focus, is_followup, reaction)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (session["id"], next_seq, q.question, q.question_type, q.focus, 1 if is_followup else 0, q.reaction),
             )
             if is_followup:
                 conn.execute(
@@ -769,6 +833,27 @@ def update_voice_engine(session_id: int, engine: str) -> None:
         conn.execute(
             "UPDATE interview_sessions SET voice_engine = ? WHERE id = ?",
             (str(engine or "classic")[:20], int(session_id)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def record_tts_meta(session_id: int, seq: int, info: dict) -> None:
+    """记录每道题的 TTS 实际音色/回退信息（内部审计，不展示给学生）。"""
+    conn = get_conn()
+    try:
+        ensure_interview_tables(conn)
+        row = conn.execute(
+            "SELECT tts_meta_json FROM interview_sessions WHERE id = ?", (int(session_id),)
+        ).fetchone()
+        data = _safe_json(row["tts_meta_json"] if row is not None else "", {})
+        if not isinstance(data, dict):
+            data = {}
+        data[str(int(seq))] = dict(info or {})
+        conn.execute(
+            "UPDATE interview_sessions SET tts_meta_json = ? WHERE id = ?",
+            (json.dumps(data, ensure_ascii=False), int(session_id)),
         )
         conn.commit()
     finally:

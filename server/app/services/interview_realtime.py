@@ -20,15 +20,19 @@ from server.app.core.llm import load_dotenv
 from server.app.core.redact import redact
 from server.app.models.interview import RealtimeClientEvent
 from server.app.services import voice_provider
+from server.app.services.answer_guard import guard_answer
 from server.app.services.interview import (
+    CLOSING_LINE,
     MAX_AUDIO_SECONDS,
     InterviewError,
     _generate_feedback,
     _load_feedback_context,
     _require_owned,
     _store_feedback,
+    compose_spoken_text,
     ensure_next_question,
     finish_session,
+    record_tts_meta,
     save_answer_core,
     session_payload,
     skipped_feedback,
@@ -47,7 +51,11 @@ MAX_FRAME_BYTES = 64 * 1024
 MAX_ANSWER_CHARS = 4000
 ASR_FINAL_TIMEOUT = 8.0
 TTS_IDLE_TIMEOUT = 20.0
-TTS_WARMUP_TIMEOUT = 3.0
+TTS_WARMUP_TIMEOUT = 6.0
+TTS_WARM_IDLE_MAX = 40.0
+PLAYBACK_DONE_TIMEOUT_MIN = 6.0
+PLAYBACK_DONE_TIMEOUT_EXTRA = 5.0
+PLAYBACK_DONE_TIMEOUT_MAX = 90.0
 MAX_TURN_AUDIO_BYTES = int(voice_provider.ASR_SAMPLE_RATE * 2 * (MAX_AUDIO_SECONDS + 1))
 # 浏览器正常按 100ms 帧发送（3200 字节）；超过此值视为异常或超时连接
 MAX_WS_FRAME_GUARD = 8 * 1024 * 1024
@@ -71,6 +79,7 @@ class RealtimeCall:
         self.total = 6
         self.current_seq: int | None = None
         self.muted = False
+        self._closing = False
 
         self.send_lock = asyncio.Lock()
         self.controls: asyncio.Queue = asyncio.Queue()
@@ -86,6 +95,10 @@ class RealtimeCall:
         self.feedback_tasks: set[asyncio.Task] = set()
         self._warmed_tts = None
         self._warm_task: asyncio.Task | None = None
+        self._warmed_at = 0.0
+        self._playback_event: asyncio.Event | None = None
+        self._awaiting_playback = False
+        self._bg_tasks: set[asyncio.Task] = set()
         self.listening_started = 0.0
         self.turn_audio_bytes = 0
 
@@ -126,6 +139,7 @@ class RealtimeCall:
             "total": self.total,
             "engine": self.engine,
             "muted": self.muted,
+            "closing": self._closing,
             "tts": voice_provider.tts_available(),
             "asr": voice_provider.asr_available(),
             "max_seconds": MAX_AUDIO_SECONDS,
@@ -249,6 +263,7 @@ class RealtimeCall:
         await self._send(
             "question",
             seq=self.current_seq,
+            reaction=q.get("reaction") or "",
             question=q.get("question") or "",
             question_type=q.get("question_type") or "",
             focus=q.get("focus") or "",
@@ -259,18 +274,63 @@ class RealtimeCall:
         self.phase = PHASE_SPEAKING
         self.speak_task = asyncio.create_task(self._run_speak(q))
 
+    def _spawn_bg(self, coro) -> None:
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    @staticmethod
+    def _playback_timeout(sent_bytes: int, text: str, fallback: bool) -> float:
+        if fallback or sent_bytes <= 0:
+            estimate = max(8.0, len(text or "") * 0.25 + 5.0)
+        else:
+            estimate = sent_bytes / (voice_provider.TTS_SAMPLE_RATE * 2.0)
+        return min(
+            PLAYBACK_DONE_TIMEOUT_MAX,
+            max(PLAYBACK_DONE_TIMEOUT_MIN, estimate + PLAYBACK_DONE_TIMEOUT_EXTRA),
+        )
+
+    async def _stream_tts_once(self, tts, text: str) -> tuple[bool, bool, int]:
+        """单次合成并下发音频帧，返回 (是否已发音频, 是否正常结束, 已发送字节数)。"""
+        await tts.start(text)
+        sent_any = False
+        sent_bytes = 0
+        normal = False
+        while True:
+            if self.phase != PHASE_SPEAKING:
+                return sent_any, False, sent_bytes
+            kind, payload = await asyncio.wait_for(tts.next_item(), timeout=TTS_IDLE_TIMEOUT)
+            if kind == "audio":
+                if payload:
+                    if self.phase != PHASE_SPEAKING:
+                        return sent_any, False, sent_bytes
+                    await self._send_bytes(payload)
+                    sent_any = True
+                    sent_bytes += len(payload)
+            elif kind == "error":
+                raise voice_provider.VoiceProviderError(str(payload))
+            else:
+                normal = True
+                break
+        return sent_any, normal, sent_bytes
+
     async def _run_speak(self, q: dict) -> None:
         self.phase = PHASE_SPEAKING
         await self._send_state()
         seq = int(q.get("seq") or 0)
         text = q.get("question") or ""
+        speak_text = compose_spoken_text(q.get("reaction") or "", text)
         tts = None
         sent_any = False
+        sent_bytes = 0
         fallback = False
+        fallback_reason = ""
         normal = False
+        voice_name = ""
         try:
             if not voice_provider.tts_available():
                 fallback = True
+                fallback_reason = "tts_unavailable"
                 await self._error(
                     "tts_unavailable",
                     "实时语音播报未启用，已使用浏览器语音播报",
@@ -278,45 +338,94 @@ class RealtimeCall:
                     fallback="browser_tts",
                 )
             else:
-                try:
-                    tts = await self._take_warmed_tts()
-                    if tts is None:
-                        tts = voice_provider.new_tts(asyncio.get_running_loop())
-                    await tts.start(text)
-                    while True:
-                        kind, payload = await asyncio.wait_for(tts.next_item(), timeout=TTS_IDLE_TIMEOUT)
-                        if kind == "audio":
-                            if payload:
-                                await self._send_bytes(payload)
-                                sent_any = True
-                        elif kind == "error":
-                            raise voice_provider.VoiceProviderError(str(payload))
-                        else:
-                            normal = True
+                loop = asyncio.get_running_loop()
+                for attempt in range(2):
+                    if self.phase != PHASE_SPEAKING:
+                        return
+                    try:
+                        tts = await self._take_warmed_tts() if attempt == 0 else None
+                        if tts is None:
+                            tts = voice_provider.new_tts(loop)
+                        voice_name = str(getattr(tts, "voice", "") or "")
+                        sent_any, normal, sent_bytes = await self._stream_tts_once(tts, speak_text)
+                        break
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 TTS 失败先重试，再降级浏览器播报
+                        _log("TTS 播报", exc)
+                        if tts is not None:
+                            tts.begin_cancel()
+                            self._spawn_bg(tts.cancel())
+                            tts = None
+                        if sent_any:
+                            fallback_reason = "tts_interrupted"
+                            await self._error(
+                                "tts_failed", "语音播报中断，请阅读题目文字", recoverable=True, fallback=""
+                            )
                             break
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # noqa: BLE001 TTS 失败降级到浏览器播报
-                    _log("TTS 播报", exc)
-                    if not sent_any:
+                        if attempt == 0:
+                            print(
+                                f"[realtime-tts] 合成失败，改用新连接重试一次：{type(exc).__name__}: {str(exc)[:160]}",
+                                file=sys.stderr,
+                            )
+                            continue
                         fallback = True
+                        fallback_reason = "tts_failed"
                         await self._error(
                             "tts_failed",
                             "实时语音播报失败，已使用浏览器语音播报",
                             recoverable=True,
                             fallback="browser_tts",
                         )
-                    else:
-                        await self._error(
-                            "tts_failed", "语音播报中断，请阅读题目文字", recoverable=True, fallback=""
-                        )
+                        break
         finally:
             if tts is not None and not normal:
-                with suppress(Exception):
-                    await tts.cancel()
+                tts.begin_cancel()
+                self._spawn_bg(tts.cancel())
         if self.phase != PHASE_SPEAKING:
             return
-        await self._send("audio_end", seq=seq, fallback=fallback)
+        meta = {
+            "provider": "browser" if fallback else "dashscope",
+            "voice": "browser" if fallback else (voice_name or "unknown"),
+            "fallback": bool(fallback),
+            "reason": fallback_reason,
+            "engine": self.engine,
+        }
+        if fallback or fallback_reason:
+            print(
+                f"[realtime-tts] session={self.session_id} seq={seq} provider={meta['provider']} "
+                f"voice={meta['voice']} fallback={meta['fallback']} reason={fallback_reason or 'ok'}",
+                file=sys.stderr,
+            )
+        try:
+            await asyncio.to_thread(record_tts_meta, self.session_id, seq, meta)
+        except Exception as exc:  # noqa: BLE001 记录失败不影响播报
+            _log("记录TTS元数据", exc)
+        await self._send("audio_end", seq=seq, fallback=fallback, fallback_text=speak_text)
+        # 等待前端播完本地队列后再进入倾听，避免缓冲尾段被本地打断或漏收开头语音
+        event = asyncio.Event()
+        self._playback_event = event
+        self._awaiting_playback = True
+        timeout = self._playback_timeout(sent_bytes, speak_text, fallback)
+        try:
+            await asyncio.wait_for(event.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            print(
+                f"[realtime] 等待播放完成超时（session={self.session_id} seq={seq} timeout={timeout:.1f}s），强制进入倾听",
+                file=sys.stderr,
+            )
+        finally:
+            self._awaiting_playback = False
+            if self._playback_event is event:
+                self._playback_event = None
+        if self.phase != PHASE_SPEAKING:
+            return
+        if self._closing:
+            self._closing = False
+            await self._dispose_warm_tts()
+            self.phase = PHASE_AWAITING_FINISH
+            await self._send_state()
+            return
         self.phase = PHASE_LISTENING
         await self._send_state()
         await self._open_asr()
@@ -333,6 +442,7 @@ class RealtimeCall:
         except Exception:  # noqa: BLE001 预热失败不影响正常路径
             return
         self._warmed_tts = stream
+        self._warmed_at = time.monotonic()
         self._warm_task = asyncio.create_task(self._run_tts_warmup(stream))
 
     async def _run_tts_warmup(self, stream) -> bool:
@@ -350,9 +460,21 @@ class RealtimeCall:
     async def _take_warmed_tts(self):
         stream = self._warmed_tts
         task = self._warm_task
+        warmed_at = self._warmed_at
         self._warmed_tts = None
         self._warm_task = None
+        self._warmed_at = 0.0
         if stream is None:
+            return None
+        if warmed_at and (time.monotonic() - warmed_at) > TTS_WARM_IDLE_MAX:
+            print(
+                f"[realtime-tts] 预热连接空闲 {time.monotonic() - warmed_at:.1f}s 超过上限，丢弃重建",
+                file=sys.stderr,
+            )
+            if task is not None and not task.done():
+                task.cancel()
+            with suppress(Exception):
+                await stream.cancel()
             return None
         ok = False
         if task is not None:
@@ -372,6 +494,7 @@ class RealtimeCall:
         task = self._warm_task
         self._warmed_tts = None
         self._warm_task = None
+        self._warmed_at = 0.0
         if task is not None:
             if not task.done():
                 task.cancel()
@@ -501,6 +624,8 @@ class RealtimeCall:
                 await self._handle_interrupt()
         elif evt == "interrupt":
             await self._handle_interrupt()
+        elif evt == "playback_done":
+            await self._handle_playback_done()
         elif evt == "speech_end":
             await self._handle_speech_end()
         elif evt == "skip":
@@ -515,10 +640,28 @@ class RealtimeCall:
             pass
         # 未知事件忽略（向前兼容）
 
+    async def _handle_playback_done(self) -> None:
+        if self.phase == PHASE_SPEAKING and self._awaiting_playback and self._playback_event is not None:
+            self._playback_event.set()
+
     async def _handle_interrupt(self) -> None:
         if self.phase != PHASE_SPEAKING:
             return
+        if self._closing:
+            self.phase = PHASE_AWAITING_FINISH
+            self._closing = False
+            self._awaiting_playback = False
+            if self._playback_event is not None:
+                self._playback_event.set()
+                self._playback_event = None
+            await self._cancel_speaking()
+            await self._send_state()
+            return
         self.phase = PHASE_LISTENING
+        self._awaiting_playback = False
+        if self._playback_event is not None:
+            self._playback_event.set()
+            self._playback_event = None
         await self._cancel_speaking()
         await self._send_state()
         await self._open_asr()
@@ -529,7 +672,7 @@ class RealtimeCall:
         if task is not None and not task.done():
             task.cancel()
             with suppress(asyncio.CancelledError, Exception):
-                await task
+                await asyncio.wait_for(task, timeout=0.5)
 
     async def _handle_speech_end(self) -> None:
         if self.phase != PHASE_LISTENING or self._finalizing:
@@ -567,10 +710,29 @@ class RealtimeCall:
             await self._send_state()
             await self._open_asr()
             return
+        guard = await asyncio.to_thread(guard_answer, text)
+        if guard.verdict != "valid":
+            print(
+                f"[answer-guard] 拦截无效转写：verdict={guard.verdict} source={guard.source} reason={guard.reason}",
+                file=sys.stderr,
+            )
+            await self._send("asr_final", text="", duration_ms=duration_ms)
+            await self._error(
+                "asr_unusable", "没有识别到有效回答，请重新作答或改用文字", recoverable=True, fallback="text"
+            )
+            self.phase = PHASE_LISTENING
+            await self._send_state()
+            await self._open_asr()
+            return
         await self._send("asr_final", text=text, duration_ms=duration_ms)
-        self.answer_task = asyncio.create_task(self._run_answer_pipeline(text, duration_s, False, "voice"))
+        self.answer_task = asyncio.create_task(
+            self._run_answer_pipeline(text, duration_s, False, "voice", guard_meta=guard.model_dump())
+        )
 
     async def _handle_skip(self) -> None:
+        if self._closing:
+            await self._error("invalid_state", "面试正在结束，请稍候", recoverable=True)
+            return
         if self.phase not in (PHASE_LISTENING, PHASE_SPEAKING):
             await self._error("invalid_state", "当前状态不能跳过本题", recoverable=True)
             return
@@ -587,6 +749,9 @@ class RealtimeCall:
         text = raw_text.strip()[:MAX_ANSWER_CHARS]
         if not text:
             await self._error("empty_answer", "回答不能为空", recoverable=True)
+            return
+        if self._closing:
+            await self._error("invalid_state", "面试正在结束，请稍候", recoverable=True)
             return
         if self.phase not in (PHASE_LISTENING, PHASE_SPEAKING):
             await self._error("invalid_state", "当前状态不能提交回答，请稍候再试", recoverable=True)
@@ -618,6 +783,9 @@ class RealtimeCall:
         if self.answer_task is not None and not self.answer_task.done():
             await self._error("busy", "正在保存回答或准备下一题，请稍候再结束", recoverable=True)
             return
+        if self._closing:
+            self._closing = False
+            self.phase = PHASE_AWAITING_FINISH
         prev_phase = self.phase
         self.phase = PHASE_EVALUATING
         self._cancel_turn_timer()
@@ -648,8 +816,21 @@ class RealtimeCall:
 
     # ---------- 回答落库 / 下一题 / 反馈 ----------
 
-    async def _run_answer_pipeline(self, text: str, duration_s: float, skipped: bool, source: str) -> None:
+    async def _start_closing(self) -> None:
+        """答满全部题目后播报一句固定收尾，播放完成再进入 awaiting_finish。"""
+        self._closing = True
+        self._cancel_turn_timer()
+        await self._close_asr_stream()
+        await self._send("closing", text=CLOSING_LINE)
+        self._start_speaking({"seq": 0, "reaction": "", "question": CLOSING_LINE})
+
+    async def _run_answer_pipeline(
+        self, text: str, duration_s: float, skipped: bool, source: str, guard_meta: dict | None = None
+    ) -> None:
         self.phase = PHASE_THINKING
+        meta = {"engine": self.engine}
+        if guard_meta:
+            meta["guard"] = guard_meta
         try:
             saved = await asyncio.to_thread(
                 save_answer_core,
@@ -660,7 +841,7 @@ class RealtimeCall:
                 skipped,
                 self.current_seq,
                 source,
-                {"engine": self.engine},
+                meta,
             )
         except InterviewError as exc:
             await self._error("answer_failed", redact(exc), recoverable=True)
@@ -690,9 +871,7 @@ class RealtimeCall:
             self.feedback_tasks.add(task)
             task.add_done_callback(self.feedback_tasks.discard)
         if answered >= total:
-            await self._dispose_warm_tts()
-            self.phase = PHASE_AWAITING_FINISH
-            await self._send_state()
+            await self._start_closing()
             return
         await self._generate_next_and_announce()
 
@@ -795,5 +974,12 @@ class RealtimeCall:
             with suppress(asyncio.CancelledError, Exception):
                 await task
         self.feedback_tasks.clear()
+        for task in list(self._bg_tasks):
+            if not task.done():
+                task.cancel()
+        for task in list(self._bg_tasks):
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+        self._bg_tasks.clear()
         with suppress(Exception):
             await self.ws.close()

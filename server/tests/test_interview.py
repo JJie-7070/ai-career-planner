@@ -93,6 +93,7 @@ def _question_plan():
             counter["n"] += 1
             # 始终声明追问，验证服务端追问上限 cap
             return InterviewQuestion(
+                reaction="开场白：我们开始吧。" if counter["n"] == 1 else f"你提到第 {counter['n'] - 1} 题的要点，我们继续。",
                 question=f"第 {counter['n']} 题：请结合项目谈谈你的实现？",
                 question_type="项目",
                 focus="Java",

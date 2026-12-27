@@ -39,6 +39,27 @@
 7. **安全本期已实施**：APP_SECRET 短期票据（60s、绑定会话/学生/一次性）、日志脱敏过滤器、面试接口错误脱敏、`.env.example`、`scripts/scan_secrets.py` 提交前扫描、清理 `main.py` 本机路径。CORS 白名单/登录认证/限流/云服务器加固仍为部署前清单，暂未实施。
 8. **数据与兼容**：`interview_sessions.voice_engine`、`interview_turns.answer_source / meta_json` 轻迁移已落地；旧经典接口与测试全部保持通过（pytest 219 passed）。
 
+### 第三批修复：播放状态机、TTS 一致性、Silero VAD 与回答守卫（2026-12-26，已实施）
+
+针对许知夏账号实时通话走查暴露的“播报自动中断/音色随机切换/噪音被当成回答”问题，实施以下修复：
+
+1. **播放完成协议对齐**：新增客户端事件 `playback_done`（`RealtimeClientEvent.seq` 可选）。服务端发送 `audio_end` 后保持 `speaking`，等待前端本地播放队列真正播完（或按音频估算时长超时兜底）后再切 `listening` 并打开 ASR，避免 `audio_end` 后仍有 6–12 秒缓冲尾段时被本地误切断。
+2. **默认半双工 + 手动打断**：前端默认 `halfDuplex=true`（播报时开口不打断），仅通过「打断播报」按钮发送 `interrupt`；界面复选框改为「允许播报时开口打断」供主动开启。打断时服务端先切状态并打开 ASR，TTS SDK 取消放到后台任务并调用 `begin_cancel()` 阻止后续回调；前端保留 3 秒打断预缓冲并在进入倾听后补发。打断不重新出题，同一题继续作答。
+3. **打断与播放修复**：仅在服务端 `speaking` 阶段允许打断；本地打断阈值改为自适应噪声底（`max(0.055, noiseFloor*3.5)`）且保持 450ms；`enqueuePcm` 固定按 24000 采样率创建音频缓冲，避免 48k AudioContext 下倍速变声。
+4. **TTS 音色一致性与观测**：`interview_sessions` 新增 `tts_meta_json`（轻量迁移）记录每道题 `provider/voice/fallback/reason/engine`；结构化日志输出回退原因。预热连接增加 40 秒空闲过期检查，预热超时放宽至 6 秒；首帧前连接失败先用新连接重试一次再回退浏览器 TTS。浏览器回退音色改为按固定优先级排序并缓存 `preferredZhVoiceName`，避免 Chromium 语音列表随机顺序导致音色切换。
+5. **前端 Silero VAD 上传门控**：新增依赖 `onnxruntime-web@1.31.1`（前端 WASM 推理）与模型文件 `web/public/vad/silero_vad.onnx`（2.2MB，64 样本上下文 + 512 样本窗口）、`ort-wasm-simd-threaded.wasm/.mjs`（15MB 静态运行时，wasmPaths 使用同源绝对地址避免 Vite 拦截 public 模块导入）。VAD 默认阈值 0.5、预缓冲 3 帧（300ms）、拖尾 400ms、静音端点 1.5s、最短语音 400ms；仅上传人声段，模型不可用时自动回退能量 VAD。
+6. **转文本回答守卫**：新增 `server/app/services/answer_guard.py`，先规则（有效字数、重复噪声、设备/环境元话语、显式短回答“不会/不知道”放行、技术关键词放行），边界样本交由本地轻量文本分类模型（字符 n-gram TF-IDF + 逻辑回归，产物 `server/app/resources/answer_guard_model.joblib`，训练脚本 `scripts/train_answer_guard_model.py`，指标 `outputs/answer_guard_metrics.csv`）。`valid` 才落库并在 `interview_turns.meta_json.guard` 记录；`noise/uncertain` 不落库，发送 `asr_unusable` 提示“没有识别到有效回答，请重新作答或改用文字”并重新进入倾听；模型缺失/异常自动降级为规则结果。
+7. **验证**：后端 pytest 新增 `playback_done` 等待、尾段手动打断、回答守卫、预热过期、TTS 元数据测试；前端 Vitest 新增 VAD 门控状态机测试；Chrome 假麦克风回归覆盖 quiet/noisy/echonoise/tailnoise/speech/manual 场景（安静与噪声场景上传 0 字节、无自动打断；真实中文语音可完成 VAD 门控→ASR→守卫→落库→下一题）。
+8. **未变项**：评估 rubric、证据链校验、音频不落盘、Word 导出与成长计划联动保持不变；本轮未做 RNNoise、未做豆包端到端引擎、未做并发压测。
+
+### 第四批升级：拟人化面试官（2026-12-26，已实施）
+
+- **口语回应 `reaction`**：`InterviewQuestion` 增加 `reaction` 字段；首题为简短 AI 模拟面试官开场白，非首题要求 20–60 字口语回应并引用上一题回答真实内容，不得空泛表扬、编造或透露评分。服务端对空 `reaction` 重试一次，仍为空时使用确定性过渡语兜底；跳过/不会场景使用安抚过渡语。
+- **持久化与协议**：`interview_turns` 轻量增加 `reaction` 列；`question` 事件携带 `reaction`；`audio_end` 携带 `fallback_text` 供浏览器 TTS 回退使用；`session_state` 增加 `closing` 标志。
+- **播报与展示**：服务端将 `reaction + question` 用 `compose_spoken_text` 拼接后交给 TTS；前端通话室面试官气泡先显示回应再显示题目，经典模式问题卡片同步显示回应并在「播放提问」时一并播报；浏览器 TTS 回退使用同一播报文本。
+- **结束收尾**：答满全部题目后发送 `closing` 事件并播报固定收尾语，播放完成后进入 `awaiting_finish`；收尾期间禁用跳过/文字提交/打断，避免状态冲突。
+- **测试**：新增 `reaction` 持久化/事件/播报、空回应兜底与跳过过渡、答满收尾流程测试；前端新增 `realtimeSpeech` 拼接测试；全量 pytest 与 Vitest 通过。
+
 ### 体验加固第二批（2026-12-19，已实施）
 
 - **P0 评估证据与语音转写联动**：评估提示词要求从给定作答原文逐字复制连续片段（10–30 字）并说明语音转写可能缺标点/数字写法不同；服务端证据匹配归一化忽略空白与中英文标点差异，但仍要求连续原文命中，改写或编造引用仍判 0 分。实测真实链路四维证据命中 4/4、无告警（加固前真实链路曾出现综合分 0/36 的引用未命中情况）。

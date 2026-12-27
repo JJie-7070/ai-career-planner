@@ -3,6 +3,9 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { getInterviewRealtimeTicket } from '../api'
 import { useTts } from './useSpeech'
+import { createSileroVad, isVadSupported } from './useVad'
+import { createVadGate } from './vadGate'
+import { composeSpokenQuestion } from './realtimeSpeech'
 
 const TARGET_RATE = 16000
 const FRAME_SECONDS = 0.1
@@ -10,8 +13,8 @@ const SPEECH_THRESHOLD = 0.022
 const INTERRUPT_THRESHOLD = 0.055
 const SILENCE_END_MS = 1500
 const MIN_SPEECH_MS = 400
-const INTERRUPT_HOLD_MS = 320
-const POST_INTERRUPT_BUFFER_FRAMES = 10
+const INTERRUPT_HOLD_MS = 450
+const POST_INTERRUPT_BUFFER_FRAMES = 30
 
 const WORKLET_SOURCE = `
 class CallPcmProcessor extends AudioWorkletProcessor {
@@ -28,6 +31,17 @@ registerProcessor('call-pcm-processor', CallPcmProcessor);
 
 export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onFinished } = {}) {
   const tts = useTts()
+  // 默认开口不打断（半双工），手动点击「打断播报」仍可随时打断；可在界面切换允许开口打断
+  const halfDuplex = ref(true)
+  const vad = isVadSupported() ? createSileroVad() : null
+  const vadGate = createVadGate()
+  let vadReady = false
+  let vadInitStarted = false
+  let vadChain = Promise.resolve()
+  let noiseFloor = 0.01
+  let browserTtsNoticeShown = false
+  let awaitingPlaybackDone = false
+  let playbackDoneSent = false
 
   const connecting = ref(false)
   const connected = ref(false)
@@ -38,7 +52,7 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
   const total = ref(6)
   const maxSeconds = ref(60)
   const muted = ref(false)
-  const halfDuplex = ref(false)
+  const closing = ref(false)
   const messages = ref([])
   const partialText = ref('')
   const errorInfo = ref(null)
@@ -82,10 +96,15 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
     if (msg.total !== undefined) total.value = Number(msg.total) || total.value
     if (msg.max_seconds !== undefined) maxSeconds.value = Number(msg.max_seconds) || 60
     if (msg.muted !== undefined) muted.value = !!msg.muted
+    if (msg.closing !== undefined) closing.value = !!msg.closing
     if (phase.value === 'listening') {
-      speechActive = false
-      interruptLoudSince = 0
-      silenceRemainingMs.value = 0
+      if (prevPhase !== 'listening') {
+        speechActive = false
+        interruptLoudSince = 0
+        silenceRemainingMs.value = 0
+        vadGate.reset()
+        if (vad) vad.reset()
+      }
       if (postInterruptActive && postInterruptFrames.length && ws && ws.readyState === WebSocket.OPEN) {
         for (const frame of postInterruptFrames) ws.send(frame)
       }
@@ -127,6 +146,20 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
       return true
     }
     return false
+  }
+
+  const resetPlaybackState = () => {
+    awaitingPlaybackDone = false
+    playbackDoneSent = false
+  }
+
+  // 本地音频队列全部播完后通知服务端，服务端再切 listening 并打开 ASR
+  const maybeSendPlaybackDone = () => {
+    if (!awaitingPlaybackDone || playbackDoneSent) return
+    if (playbackActive.value || browserSpeaking.value) return
+    if (phase.value !== 'speaking') return
+    playbackDoneSent = true
+    sendJson({ event: 'playback_done', seq: seq.value ?? currentSeq })
   }
 
   const stopHeartbeat = () => {
@@ -264,12 +297,20 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
     if (event === 'question') {
       currentSeq = msg.seq
       seq.value = msg.seq
-      lastQuestionText = msg.question || ''
+      const reaction = msg.reaction || ''
+      lastQuestionText = composeSpokenQuestion(reaction, msg.question || '')
+      closing.value = false
       noticeText.value = ''
+      resetPlaybackState()
+      speechActive = false
+      silenceRemainingMs.value = 0
+      vadGate.reset()
+      if (vad) vad.reset()
       if (errorInfo.value?.fallback === 'retry_next') errorInfo.value = null
       const existed = findQuestion(msg.seq)
       if (existed) {
         existed.text = msg.question || ''
+        existed.reaction = reaction
         existed.meta = {
           question_type: msg.question_type || '',
           focus: msg.focus || '',
@@ -280,6 +321,7 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
           role: 'assistant',
           kind: 'question',
           seq: msg.seq,
+          reaction,
           text: msg.question || '',
           meta: {
             question_type: msg.question_type || '',
@@ -291,16 +333,31 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
       return
     }
     if (event === 'audio_end') {
-      if (msg.fallback && lastQuestionText) {
+      awaitingPlaybackDone = true
+      playbackDoneSent = false
+      const fallbackText = msg.fallback_text || lastQuestionText
+      if (msg.fallback && fallbackText) {
         stopPlayback()
         tts.stop()
         browserSpeaking.value = true
-        tts.speak(lastQuestionText, {
+        if (!browserTtsNoticeShown) {
+          browserTtsNoticeShown = true
+          noticeText.value = '实时语音播报暂不可用，已切换为系统播报'
+        }
+        tts.speak(fallbackText, {
           onEnd: () => {
             browserSpeaking.value = false
+            maybeSendPlaybackDone()
           },
         })
+      } else {
+        maybeSendPlaybackDone()
       }
+      return
+    }
+    if (event === 'closing') {
+      closing.value = true
+      if (msg.text) pushMessage({ role: 'system', kind: 'notice', text: msg.text })
       return
     }
     if (event === 'turn_saved') {
@@ -346,7 +403,13 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
     const code = msg.code || ''
     const message = msg.message || '出现异常，请重试'
     const fallback = msg.fallback || ''
-    if (code === 'tts_unavailable' || code === 'tts_failed' || code === 'asr_empty' || code === 'turn_too_long') {
+    if (
+      code === 'tts_unavailable' ||
+      code === 'tts_failed' ||
+      code === 'asr_empty' ||
+      code === 'asr_unusable' ||
+      code === 'turn_too_long'
+    ) {
       noticeText.value = message
       return
     }
@@ -403,6 +466,8 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
     frameFill = 0
     micReady.value = false
     audioLevel.value = 0
+    vadGate.reset()
+    if (vad) vad.reset()
   }
 
   const captureSupported = () =>
@@ -465,6 +530,7 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
       }
       micError.value = ''
       micReady.value = true
+      initVad()
     } catch (err) {
       micError.value = '无法使用麦克风（可能未授权或被占用），可直接输入文字作答或改用文字/录音模式'
       stopCapture()
@@ -510,6 +576,71 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
     !browserSpeaking.value &&
     !postInterruptActive
 
+  const initVad = () => {
+    if (!vad || vadInitStarted) return
+    vadInitStarted = true
+    vad.ensure()
+      .then((ok) => {
+        vadReady = !!ok
+      })
+      .catch(() => {
+        vadReady = false
+      })
+  }
+
+  const sendPcmFrame = (pcm) => {
+    if (!canStreamNow()) return
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(pcm.buffer)
+  }
+
+  const handleEnergyFrame = (pcm, rms, now) => {
+    sendPcmFrame(pcm)
+    if (rms > SPEECH_THRESHOLD) {
+      if (!speechActive) {
+        speechActive = true
+        speechStartedAt = now
+      }
+      lastLoudAt = now
+      silenceRemainingMs.value = 0
+    } else if (speechActive) {
+      if (now - speechStartedAt < MIN_SPEECH_MS) {
+        silenceRemainingMs.value = 0
+      } else {
+        // 停顿计时：界面提示剩余自动提交时间，继续说话会清零
+        const remaining = SILENCE_END_MS - (now - lastLoudAt)
+        if (remaining <= 0) {
+          speechActive = false
+          silenceRemainingMs.value = 0
+          sendJson({ event: 'speech_end' })
+        } else {
+          silenceRemainingMs.value = Math.round(remaining)
+        }
+      }
+    }
+  }
+
+  const handleVadFrame = async (pcm, rms, now) => {
+    if (!vad) return
+    const prob = await vad.process(pcm)
+    if (prob == null) {
+      handleEnergyFrame(pcm, rms, now)
+      return
+    }
+    if (prob < 0.3) {
+      noiseFloor = Math.min(0.2, Math.max(0.002, noiseFloor * 0.95 + rms * 0.05))
+    }
+    if (!canStreamNow()) return
+    const result = vadGate.step(pcm, prob, now)
+    for (const f of result.upload || []) sendPcmFrame(f)
+    speechActive = result.speechActive
+    silenceRemainingMs.value = result.silenceRemainingMs
+    if (result.speechEnd) {
+      speechActive = false
+      silenceRemainingMs.value = 0
+      if (phase.value === 'listening') sendJson({ event: 'speech_end' })
+    }
+  }
+
   const processFrame = (frame, rate) => {
     const { pcm, rms } = downsampleFrame(frame, rate)
     audioLevel.value = Math.min(1, rms * 8)
@@ -536,12 +667,13 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
     }
 
     if (phase.value === 'speaking' || playbackActive.value || browserSpeaking.value) {
-      // 播报期间仅做本地打断检测，不上传音频（避免录入面试官语音）
+      // 播报期间不上传音频（避免录入面试官语音）；默认半双工不自动打断，开启“允许开口打断”后才检测
       speechActive = false
       silenceRemainingMs.value = 0
-      const canInterrupt = !halfDuplex.value && !muted.value
+      const canInterrupt = !halfDuplex.value && !muted.value && phase.value === 'speaking'
       if (canInterrupt) {
-        if (rms > INTERRUPT_THRESHOLD) {
+        const adaptiveThreshold = Math.max(INTERRUPT_THRESHOLD, noiseFloor * 3.5)
+        if (rms > adaptiveThreshold) {
           if (!interruptLoudSince) interruptLoudSince = now
           else if (now - interruptLoudSince >= INTERRUPT_HOLD_MS) triggerInterrupt()
         } else {
@@ -559,30 +691,16 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
       return
     }
 
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(pcm.buffer)
-
-    if (rms > SPEECH_THRESHOLD) {
-      if (!speechActive) {
-        speechActive = true
-        speechStartedAt = now
-      }
-      lastLoudAt = now
-      silenceRemainingMs.value = 0
-    } else if (speechActive) {
-      if (now - speechStartedAt < MIN_SPEECH_MS) {
-        silenceRemainingMs.value = 0
-      } else {
-        // 停顿计时：界面提示剩余自动提交时间，继续说话会清零
-        const remaining = SILENCE_END_MS - (now - lastLoudAt)
-        if (remaining <= 0) {
-          speechActive = false
-          silenceRemainingMs.value = 0
-          sendJson({ event: 'speech_end' })
-        } else {
-          silenceRemainingMs.value = Math.round(remaining)
-        }
-      }
+    if (vadReady && vad) {
+      const frameCopy = new Int16Array(pcm)
+      vadChain = vadChain.then(() => handleVadFrame(frameCopy, rms, now)).catch(() => {})
+      return
     }
+
+    if (!speechActive) {
+      noiseFloor = Math.min(0.2, Math.max(0.002, noiseFloor * 0.95 + rms * 0.05))
+    }
+    handleEnergyFrame(pcm, rms, now)
   }
 
   // ---------- 播放队列（服务端流式 TTS，24k PCM S16LE） ----------
@@ -612,10 +730,10 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
       const ctx = ensurePlayCtx()
       const i16 = new Int16Array(arrayBuffer)
       if (!i16.length) return
-      const rate = ctx.sampleRate || 24000
+      // 服务端 TTS 固定为 24k PCM；缓冲区必须按 24000 创建，由浏览器重采样到实际上下文采样率
       const f32 = new Float32Array(i16.length)
       for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768
-      const buffer = ctx.createBuffer(1, f32.length, rate)
+      const buffer = ctx.createBuffer(1, f32.length, 24000)
       buffer.copyToChannel(f32, 0)
       const src = ctx.createBufferSource()
       src.buffer = buffer
@@ -629,6 +747,7 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
         if (!activeSources.size) {
           playbackActive.value = false
           nextPlayTime = 0
+          maybeSendPlaybackDone()
         }
       }
       src.start(startAt)
@@ -652,19 +771,21 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
   // ---------- 控制动作 ----------
 
   function triggerInterrupt() {
-    const serverSpeaking = phase.value === 'speaking'
-    if (!serverSpeaking && !playbackActive.value && !browserSpeaking.value) return
+    // 仅服务端仍在播报（含本地播放尾段）时允许打断；listening 阶段绝不本地切断播放
+    if (phase.value !== 'speaking') return
     stopPlayback()
     tts.stop()
     browserSpeaking.value = false
     interruptLoudSince = 0
     speechActive = false
     silenceRemainingMs.value = 0
-    if (serverSpeaking) {
-      postInterruptFrames = []
-      postInterruptActive = true
-      sendJson({ event: 'interrupt' })
-    }
+    awaitingPlaybackDone = false
+    playbackDoneSent = true
+    postInterruptFrames = []
+    postInterruptActive = true
+    vadGate.reset()
+    if (vad) vad.reset()
+    sendJson({ event: 'interrupt' })
   }
 
   const sendInterrupt = () => triggerInterrupt()
@@ -676,12 +797,15 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
     postInterruptFrames = []
     postInterruptActive = false
     silenceRemainingMs.value = 0
+    resetPlaybackState()
   }
 
   const sendSpeechEnd = () => {
     if (phase.value !== 'listening') return
     speechActive = false
     silenceRemainingMs.value = 0
+    vadGate.reset()
+    if (vad) vad.reset()
     sendJson({ event: 'speech_end' })
   }
 
@@ -713,6 +837,8 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
     if (muted.value) {
       speechActive = false
       silenceRemainingMs.value = 0
+      vadGate.reset()
+      if (vad) vad.reset()
     }
     sendJson({ event: 'mute', muted: muted.value })
   }
@@ -740,6 +866,7 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
       callSeconds.value += 1
     }, 1000)
     // 首帧播放/采集需要用户手势解锁；进入通话页即尝试启动
+    initVad()
     await Promise.allSettled([ensureCapture(), connect()])
   }
 
@@ -782,6 +909,7 @@ export function useRealtimeCall({ sessionId, studentId, wantFeedback = true, onF
     maxSeconds,
     muted,
     halfDuplex,
+    closing,
     messages,
     partialText,
     errorInfo,
