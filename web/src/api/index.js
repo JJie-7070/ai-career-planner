@@ -236,6 +236,8 @@ export const getResumeDocument = (id, studentId) =>
   http.get(`/resumes/documents/${id}`, { params: { student_id: studentId } })
 export const applyResumeSuggestion = (docId, index, payload) =>
   http.post(`/resumes/documents/${docId}/suggestions/${index}/apply`, payload)
+export const applyResumeSuggestionsBatch = (docId, payload) =>
+  http.post(`/resumes/documents/${docId}/suggestions/apply`, payload)
 export const ignoreResumeSuggestion = (docId, index, studentId) =>
   http.post(`/resumes/documents/${docId}/suggestions/${index}/ignore`, null, {
     params: { student_id: studentId },

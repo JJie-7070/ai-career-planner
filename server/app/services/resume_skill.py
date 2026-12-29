@@ -15,8 +15,10 @@ import uuid
 from pathlib import Path
 
 from docx import Document
+from docx.enum.text import WD_TAB_ALIGNMENT
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Pt, RGBColor
+from docx.shared import Cm, Pt, RGBColor
 from docx.text.paragraph import Paragraph
 
 from server.app.core.db import ROOT, get_conn
@@ -26,6 +28,12 @@ from server.app.models.resume import (
     ResumeBlock,
     ResumeContent,
     ResumeRewritePlan,
+)
+from server.app.services.resume_optimizer import (
+    MAX_REWRITE_CANDIDATES,
+    compute_resume_metrics,
+    reorder_resume,
+    select_rewrite_candidates,
 )
 from server.app.services.resume_pdf import PdfConvertError, convert_docx_to_pdf
 from server.app.services.resume_store import (
@@ -46,6 +54,7 @@ TEMPLATES = [
     {"id": "data", "name": "数据算法项目量化版", "desc": "技能与项目前置，适合数据/算法类岗位"},
 ]
 TEMPLATES_BY_ID = {t["id"]: t for t in TEMPLATES}
+RESUME_TEMPLATE_VERSION = "2026-12-29-v2"
 
 WRITER_SYSTEM = (
     "你是面向计算机类大学生的简历优化改写助手。必须遵守事实约束：\n"
@@ -53,9 +62,10 @@ WRITER_SYSTEM = (
     "2. 禁止新增原文没有的技能名称、证书、奖项、公司/学校名称；禁止新增原文没有的数字（含百分比、时长、数量）。\n"
     "3. 每条改写必须提供 source_quotes：逐字摘录原简历文本中支撑改写的事实片段（至少 1 条，不得改写或缩写引用）。\n"
     "4. 原文没有、但岗位要求相关的补充建议（如建议学习某技能）只能放进 suggestions（待用户确认），不得写进 rewrites。\n"
-    "5. item_id 必须逐字来自给定可编辑条目列表；优先改写与目标岗位最相关的 2-4 条（项目/实习要点优先，其次技能条目）：通过成果前置、精炼措辞、突出原文已有的岗位相关事实来提分；不改的条目不要输出；仅当全部条目确实无需调整时 rewrites 才返回空数组。每条改写文本保持单行、简短有力。\n"
-    "6. 不要改写求职意向（objective）；如认为求职意向需要调整，只能写入 suggestions 供用户确认。\n"
-    "7. 语言为简体中文；只输出符合 schema 的 JSON 对象。"
+    "5. item_id 必须逐字来自给定候选改写条目列表；覆盖候选列表中所有与目标岗位直接相关的条目，不要只改写 1-2 条；通过成果前置、动作前置、结构重排、关键词对齐提升表达质量，禁止仅做同义词替换；不改的条目不要输出；仅当候选确实无需调整时 rewrites 才返回空数组。每条改写文本保持单行、简短有力。\n"
+    "6. 每条改写的 reason 必须写明对应目标岗位的哪项要求/关键词，便于用户核对改写依据。\n"
+    "7. 不要改写求职意向（objective）；如认为求职意向需要调整，只能写入 suggestions 供用户确认。\n"
+    "8. 语言为简体中文；只输出符合 schema 的 JSON 对象。"
 )
 
 SECTION_HEADERS = (
@@ -74,6 +84,12 @@ DATE_RANGE_RE = re.compile(
 PHONE_RE = re.compile(r"(?:\+?86[-\s]?)?1[3-9]\d{9}")
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 NUMBER_RE = re.compile(r"\d+(?:\.\d+)?%?")
+CONTACT_LABEL_RE = re.compile(r"^(意向城市|期望城市|期望工作地|期望薪资|到岗时间|目前所在地|现居地)\s*[：:]")
+FONT_NAME = "微软雅黑"
+THEME_FONT_ATTRS = ("w:asciiTheme", "w:eastAsiaTheme", "w:hAnsiTheme", "w:cstheme")
+DARK_RGB = RGBColor(0x2B, 0x2B, 0x2B)
+MUTED_RGB = RGBColor(0x55, 0x55, 0x55)
+DATE_RGB = RGBColor(0x77, 0x77, 0x77)
 
 MARKER_FIELDS = {
     "education": "{{EDU}}",
@@ -129,6 +145,7 @@ def _merge_wrapped_lines(lines: list[str]) -> list[str]:
         starts_new = (
             bool(BULLET_PREFIX_RE.match(clean))
             or bool(DATE_RANGE_RE.match(clean))
+            or bool(CONTACT_LABEL_RE.match(clean))
             or bool(re.match(r"^(?:GPA|主修|技术栈|技术选型|[A-Z]{2,}\b)", clean))
             or (len(clean) <= 32 and not re.search(r"[，,；;。：:]", clean))
         )
@@ -225,13 +242,35 @@ def parse_resume_text(text: str) -> ResumeContent:
             content.objective = re.sub(r"^(求职意向|应聘岗位|应聘)[：:]\s*", "", clean).strip()
             last_header_kind = "objective"
             continue
+        if CONTACT_LABEL_RE.match(clean):
+            # 意向城市/到岗时间等标签独立成行，避免长联系行把“意向城市”拆词换行
+            if content.contact:
+                content.contact = content.contact + "\n" + clean
+                content.contact_lines.append(clean)
+            else:
+                content.contact = clean
+                content.contact_lines = [clean]
+            last_header_kind = "contact"
+            continue
         if PHONE_RE.search(clean) or EMAIL_RE.search(clean) or "电话" in clean or "邮箱" in clean or "|" in clean or "｜" in clean:
-            content.contact = (content.contact + " ｜ " + clean).strip(" ｜") if content.contact else clean
+            if content.contact:
+                content.contact = (content.contact + " ｜ " + clean).strip(" ｜")
+                if content.contact_lines:
+                    content.contact_lines[-1] = (content.contact_lines[-1] + " ｜ " + clean).strip(" ｜")
+                else:
+                    content.contact_lines = [content.contact]
+            else:
+                content.contact = clean
+                content.contact_lines = [clean]
             last_header_kind = "contact"
             continue
         if last_header_kind == "contact" and len(clean) <= 24:
             joiner = " " if content.contact.endswith(("/", "｜", "|")) else ""
             content.contact = content.contact + joiner + clean
+            if content.contact_lines:
+                content.contact_lines[-1] = content.contact_lines[-1] + joiner + clean
+            else:
+                content.contact_lines = [content.contact]
             continue
         content.other.append(clean)
         last_header_kind = "other"
@@ -462,12 +501,20 @@ def _load_job_context(student_id: int, job_code: str) -> dict:
 
 
 def build_rewrite_prompt(
-    content: ResumeContent, original_text: str, ctx: dict
+    content: ResumeContent,
+    original_text: str,
+    ctx: dict,
+    candidates: list[dict] | None = None,
 ) -> str:
     job = ctx["job"]
     portrait = ctx["portrait"]
     match = ctx.get("match") or {}
-    editable = [{"item_id": k, "text": v[:320]} for k, v in flatten_items(content).items()][:80]
+    if candidates is None:
+        candidates = select_rewrite_candidates(content, ctx, limit=MAX_REWRITE_CANDIDATES)
+    editable = [
+        {"item_id": c["item_id"], "text": c["text"], "section": c.get("section", "")}
+        for c in candidates
+    ]
     portrait_skills = []
     for item in (portrait.get("专业技能") or portrait.get("专业技能要求") or [])[:8]:
         text = str(item).split("：", 1)[0].split(":", 1)[0].strip()
@@ -481,7 +528,7 @@ def build_rewrite_prompt(
         f"匹配缺失技能：{json.dumps(skill_match.get('missing_skills', [])[:8], ensure_ascii=False)}\n"
         f"匹配命中技能：{json.dumps(skill_match.get('matched_skills', [])[:8], ensure_ascii=False)}\n"
         f"职位描述摘录：\n{str(job.get('职位描述') or '')[:1500]}\n\n"
-        "## 可编辑条目（item_id → 当前文本）\n"
+        "## 候选改写条目（已按岗位相关度筛选；item_id → 当前文本）\n"
         f"{json.dumps(editable, ensure_ascii=False)}\n\n"
         "## 原始简历文本（事实摘录必须逐字来自这里）\n"
         f"{original_text[:6000]}\n\n"
@@ -489,11 +536,61 @@ def build_rewrite_prompt(
         "输出 JSON：{\"rewrites\": [{\"item_id\": str, \"rewritten\": str, "
         "\"source_quotes\": [str], \"reason\": str}], "
         "\"suggestions\": [{\"section\": str, \"text\": str, \"reason\": str}]}\n"
-        "rewrites 最多 12 条；优先改写 2-4 条与目标岗位最相关的条目，确实没有合适改写时 rewrites 返回空数组；suggestions 最多 5 条。"
+        f"rewrites 最多 {MAX_REWRITE_CANDIDATES} 条；覆盖候选列表中所有与目标岗位直接相关的条目，不要只改写 1-2 条；"
+        "禁止只做同义词替换，需通过成果前置、动作前置、结构重排或关键词对齐提升表达质量；"
+        "确实没有合适改写时 rewrites 返回空数组；suggestions 最多 5 条。"
     )
 
 
 # ---------- docx 模板渲染 ----------
+
+
+def _apply_font(run) -> None:
+    """显式写死中英文字体，清除主题字体属性，防止导出 PDF 时回退到等线/MS-Gothic。"""
+    rpr = run._r.get_or_add_rPr()
+    rfonts = rpr.get_or_add_rFonts()
+    for attr in THEME_FONT_ATTRS:
+        key = qn(attr)
+        if key in rfonts.attrib:
+            del rfonts.attrib[key]
+    for attr in ("w:ascii", "w:eastAsia", "w:hAnsi", "w:cs"):
+        rfonts.set(qn(attr), FONT_NAME)
+
+
+def _add_run(
+    para: Paragraph, text: str, size: float, color: RGBColor | None = None, bold: bool = False
+):
+    run = para.add_run(text)
+    run.font.size = Pt(size)
+    if color is not None:
+        run.font.color.rgb = color
+    if bold:
+        run.bold = True
+    _apply_font(run)
+    return run
+
+
+def _add_cert_border(run, color_hex: str) -> None:
+    """证书标签描边（run 级边框，导出 PDF 呈胶囊标签观感）。"""
+    rpr = run._r.get_or_add_rPr()
+    bdr = OxmlElement("w:bdr")
+    bdr.set(qn("w:val"), "single")
+    bdr.set(qn("w:sz"), "4")
+    bdr.set(qn("w:space"), "3")
+    bdr.set(qn("w:color"), color_hex)
+    rpr.append(bdr)
+
+
+def _add_bullet_runs(para: Paragraph, text: str, skill: bool = False) -> None:
+    _add_run(para, "■", 5.5, DARK_RGB)
+    _add_run(para, "\t", 9.4, DARK_RGB)
+    if skill:
+        m = re.match(r"^([^：:]{1,14})([：:])\s*(.+)$", text)
+        if m:
+            _add_run(para, m.group(1) + m.group(2), 9.4, DARK_RGB, bold=True)
+            _add_run(para, m.group(3), 9.4, DARK_RGB)
+            return
+    _add_run(para, text, 9.4, DARK_RGB)
 
 
 def _set_paragraph_text(para: Paragraph, text: str, base_rpr=None) -> None:
@@ -503,6 +600,7 @@ def _set_paragraph_text(para: Paragraph, text: str, base_rpr=None) -> None:
     run = para.add_run(text)
     if base_rpr is not None:
         run._r.insert(0, copy.deepcopy(base_rpr))
+    _apply_font(run)
 
 
 def _replace_inline_tokens(doc: Document, mapping: dict[str, str]) -> None:
@@ -517,8 +615,14 @@ def _replace_inline_tokens(doc: Document, mapping: dict[str, str]) -> None:
         _set_paragraph_text(para, new_text, base_rpr)
 
 
-def _replace_marker(doc: Document, token: str, items: list[tuple[str, str]]) -> None:
-    """把含 token 的占位段落替换为多条内容段落（克隆占位段落以继承模板样式）。"""
+def _replace_marker(
+    doc: Document,
+    token: str,
+    items: list[tuple],
+    accent: RGBColor,
+    accent_hex: str,
+) -> None:
+    """把含 token 的占位段落替换为结构化内容段落（克隆占位段落以继承模板样式）。"""
     for para in list(doc.paragraphs):
         if token not in (para.text or ""):
             continue
@@ -534,50 +638,86 @@ def _replace_marker(doc: Document, token: str, items: list[tuple[str, str]]) -> 
                     pass
             parent.remove(para._p)
             return
-        base_rpr = para.runs[0]._r.find(qn("w:rPr")) if para.runs else None
         clean_p = copy.deepcopy(para._p)
         for r in list(clean_p.findall(qn("w:r"))):
             clean_p.remove(r)
         idx = list(parent).index(para._p)
-        for i, (text, kind) in enumerate(items):
-            new_p = copy.deepcopy(clean_p)
-            parent.insert(idx + i, new_p)
-            new_para = Paragraph(new_p, para._parent)
-            prefix = "• " if kind == "bullet" else ""
-            run = new_para.add_run(prefix + text)
-            if base_rpr is not None:
-                run._r.insert(0, copy.deepcopy(base_rpr))
-            if kind == "heading":
-                run.bold = True
-                run.font.size = Pt(11)
-            elif kind == "meta":
-                run.font.size = Pt(9)
-                run.font.color.rgb = RGBColor(0x66, 0x6B, 0x73)
+        new_els = []
+
+        def make_para() -> Paragraph:
+            el = copy.deepcopy(clean_p)
+            new_els.append(el)
+            return Paragraph(el, para._parent)
+
+        if token == "{{CERTS}}":
+            # 证书/荣誉合并为一行标签流，带主题色描边
+            p = make_para()
+            p.paragraph_format.space_before = Pt(2)
+            for i, item in enumerate(items):
+                text = item[1]
+                if i > 0:
+                    _add_run(p, "  ", 8.6)
+                run = _add_run(p, f"  {text}  ", 8.6, accent)
+                _add_cert_border(run, accent_hex)
+        else:
+            for item in items:
+                kind = item[0]
+                if kind == "item_header":
+                    title, meta = item[1], item[2]
+                    p = make_para()
+                    p.paragraph_format.space_before = Pt(2)
+                    p.paragraph_format.keep_with_next = True
+                    p.paragraph_format.tab_stops.add_tab_stop(Cm(18.0), WD_TAB_ALIGNMENT.RIGHT)
+                    if title:
+                        _add_run(p, title, 9.8, DARK_RGB, bold=True)
+                    if meta:
+                        if title:
+                            _add_run(p, "\t", 8.6)
+                        _add_run(p, meta, 8.6, DATE_RGB)
+                elif kind == "stack":
+                    p = make_para()
+                    p.paragraph_format.space_before = Pt(1)
+                    p.paragraph_format.keep_with_next = True
+                    _add_run(p, item[1], 8.6, accent)
+                elif kind in ("skill", "bullet"):
+                    p = make_para()
+                    p.paragraph_format.left_indent = Pt(12)
+                    p.paragraph_format.first_line_indent = Pt(-12)
+                    p.paragraph_format.tab_stops.add_tab_stop(Pt(12))
+                    _add_bullet_runs(p, item[1], skill=(kind == "skill"))
+                else:
+                    p = make_para()
+                    _add_run(p, item[1], 9.4, DARK_RGB)
+        for i, el in enumerate(new_els):
+            parent.insert(idx + i, el)
         parent.remove(para._p)
         return
 
 
-def _render_sections(content: ResumeContent) -> dict[str, list[tuple[str, str]]]:
-    out: dict[str, list[tuple[str, str]]] = {}
+def _render_sections(content: ResumeContent) -> dict[str, list[tuple]]:
+    out: dict[str, list[tuple]] = {}
     for section, field in (
         ("education", "education"),
         ("projects", "projects"),
         ("internships", "internships"),
         ("campus", "campus"),
     ):
-        items: list[tuple[str, str]] = []
+        items: list[tuple] = []
         for block in getattr(content, field):
-            if block.heading:
-                items.append((block.heading, "heading"))
-            if block.meta:
-                items.append((block.meta, "meta"))
+            if block.heading or block.meta:
+                items.append(("item_header", block.heading, block.meta))
             for b in block.bullets:
-                items.append((b, "bullet"))
+                if re.match(r"^(技术栈|技术选型)[：:]", b):
+                    items.append(("stack", b))
+                elif section == "education":
+                    items.append(("plain", b))
+                else:
+                    items.append(("bullet", b))
         out[section] = items
-    out["skills"] = [(s, "bullet") for s in content.skills]
-    out["certificates"] = [(c, "bullet") for c in content.certificates]
-    out["self_eval"] = [(content.self_eval, "plain")] if content.self_eval else []
-    out["other"] = [(o, "bullet") for o in content.other]
+    out["skills"] = [("skill", s) for s in content.skills]
+    out["certificates"] = [("cert", c) for c in content.certificates]
+    out["self_eval"] = [("plain", content.self_eval)] if content.self_eval else []
+    out["other"] = [("bullet", o) for o in content.other]
     return out
 
 
@@ -588,23 +728,106 @@ def render_resume_docx(template_id: str, content: ResumeContent) -> bytes:
     if not path.exists():
         raise ResumeSkillError(f"模板文件缺失：{tpl['id']}.docx（请运行 scripts/build_resume_templates.py）")
     doc = Document(str(path))
+    accent = doc.styles["Heading 1"].font.color.rgb or RGBColor(0x2F, 0x5B, 0x8F)
+    accent_hex = str(accent)
     _replace_inline_tokens(doc, {
         "{{姓名}}": content.name or "姓名",
         "{{联系方式}}": content.contact or "",
         "{{求职意向}}": content.objective or "",
     })
     rendered = _render_sections(content)
-    _replace_marker(doc, "{{EDU}}", rendered["education"])
-    _replace_marker(doc, "{{SKILLS}}", rendered["skills"])
-    _replace_marker(doc, "{{PROJECTS}}", rendered["projects"])
-    _replace_marker(doc, "{{INTERNS}}", rendered["internships"])
-    _replace_marker(doc, "{{CERTS}}", rendered["certificates"])
-    _replace_marker(doc, "{{CAMPUS}}", rendered["campus"])
-    _replace_marker(doc, "{{SELF_EVAL}}", rendered["self_eval"])
-    _replace_marker(doc, "{{OTHER}}", rendered["other"])
+    for token, key in (
+        ("{{EDU}}", "education"),
+        ("{{SKILLS}}", "skills"),
+        ("{{PROJECTS}}", "projects"),
+        ("{{INTERNS}}", "internships"),
+        ("{{CERTS}}", "certificates"),
+        ("{{CAMPUS}}", "campus"),
+        ("{{SELF_EVAL}}", "self_eval"),
+        ("{{OTHER}}", "other"),
+    ):
+        _replace_marker(doc, token, rendered[key], accent, accent_hex)
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
+
+
+# ---------- 产物质量自检 ----------
+
+
+def _docx_font_warnings(doc: Document) -> list[str]:
+    warnings: list[str] = []
+    for name in ("Normal", "Title", "Heading 1"):
+        style = doc.styles[name]
+        rpr = style.element.find(qn("w:rPr"))
+        rfonts = rpr.find(qn("w:rFonts")) if rpr is not None else None
+        if rfonts is None:
+            warnings.append(f"样式「{name}」未显式设置字体")
+            continue
+        for attr in THEME_FONT_ATTRS:
+            if qn(attr) in rfonts.attrib:
+                warnings.append(f"样式「{name}」仍含主题字体属性 {attr}")
+        if rfonts.get(qn("w:eastAsia")) != FONT_NAME:
+            warnings.append(f"样式「{name}」中文字体不是{FONT_NAME}")
+    return warnings
+
+
+def validate_rendered_docx(doc_bytes: bytes, content: ResumeContent) -> dict:
+    """校验生成的 Word：无占位符、关键字段齐全、样式字体已显式指定。"""
+    warnings: list[str] = []
+    doc = Document(io.BytesIO(doc_bytes))
+    full = "\n".join(p.text or "" for p in doc.paragraphs)
+    norm = re.sub(r"\s+", "", full)
+    if "{{" in full or "}}" in full:
+        warnings.append("Word 文档仍残留模板占位符")
+    if content.name and re.sub(r"\s+", "", content.name) not in norm:
+        warnings.append("Word 文档缺少姓名")
+    contact_lines = content.contact_lines or [x for x in (content.contact or "").splitlines() if x.strip()]
+    for line in contact_lines[:2]:
+        key = re.sub(r"\s+", "", line)
+        if key and key not in norm:
+            warnings.append(f"Word 文档缺少联系方式片段：{line[:14]}")
+    if content.objective and re.sub(r"\s+", "", content.objective) not in norm:
+        warnings.append("Word 文档缺少求职意向")
+    if content.skills and not any(re.sub(r"\s+", "", s) in norm for s in content.skills):
+        warnings.append("Word 文档缺少专业技能内容")
+    font_warnings = _docx_font_warnings(doc)
+    warnings.extend(font_warnings)
+    return {
+        "ok": not warnings,
+        "warnings": warnings,
+        "font_ok": not font_warnings,
+        "paragraphs": len(doc.paragraphs),
+    }
+
+
+def validate_pdf_output(pdf_path: Path, content: ResumeContent) -> dict:
+    """校验导出的 PDF：页数、占位符与关键字段（复用现有 pypdf 依赖）。"""
+    warnings: list[str] = []
+    pages = 0
+    text = ""
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(str(pdf_path))
+        pages = len(reader.pages)
+        text = "\n".join((page.extract_text() or "") for page in reader.pages)
+    except Exception as exc:  # noqa: BLE001 自检失败不阻断产物
+        return {
+            "ok": False,
+            "pages": 0,
+            "warnings": [f"PDF 自检失败：{type(exc).__name__}"],
+        }
+    norm = re.sub(r"\s+", "", text)
+    if "{{" in text or "}}" in text:
+        warnings.append("PDF 文档仍残留模板占位符")
+    if content.name and re.sub(r"\s+", "", content.name) not in norm:
+        warnings.append("PDF 文档缺少姓名")
+    if pages > 1:
+        warnings.append(f"PDF 共 {pages} 页，超过单页建议：可精简内容或选择更紧凑模板")
+    if pages == 0:
+        warnings.append("PDF 页数异常")
+    return {"ok": not warnings, "pages": pages, "warnings": warnings}
 
 
 # ---------- 任务主体 ----------
@@ -694,16 +917,22 @@ def run_optimize_task(
 
     _progress(20, "读取目标岗位要求")
     ctx = _load_job_context(student_id, job_code)
-    _progress(35, "结合目标岗位优化表达（约 10-30 秒）")
-    prompt = build_rewrite_prompt(content, original_text, ctx)
+    before_metrics = compute_resume_metrics(content, ctx)
+    candidates = select_rewrite_candidates(content, ctx, limit=MAX_REWRITE_CANDIDATES)
+    _progress(35, "筛选岗位相关条目并优化表达（约 10-30 秒）")
+    prompt = build_rewrite_prompt(content, original_text, ctx, candidates=candidates)
     plan, _meta = chat_json(
         prompt, ResumeRewritePlan, system=WRITER_SYSTEM, temperature=0.2, thinking=False, cache=True
     )
     _progress(65, "核对改写是否有原文依据")
     new_content, changes, rejected, suggestions = validate_rewrite_plan(plan, original_text, content)
     _apply_confirmed_changes(new_content, changes, objective_override, confirmed_supplements)
+    _progress(72, "按岗位相关度重排经历顺序")
+    new_content, reorders = reorder_resume(new_content, ctx)
+    after_metrics = compute_resume_metrics(new_content, ctx)
     _progress(80, "生成 Word 文档")
     doc_bytes = render_resume_docx(template_id, new_content)
+    docx_validation = validate_rendered_docx(doc_bytes, new_content)
     out_dir = RESUME_DIR / str(int(student_id))
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"optimized_{uuid.uuid4().hex[:12]}.docx"
@@ -712,22 +941,35 @@ def run_optimize_task(
     pdf_path: Path | None = out_path.with_suffix(".pdf")
     pdf_status = "ready"
     pdf_error = ""
+    pdf_validation: dict = {"ok": False, "pages": 0, "warnings": ["PDF 未生成"]}
     try:
         convert_docx_to_pdf(out_path, pdf_path)
+        pdf_validation = validate_pdf_output(pdf_path, new_content)
     except Exception as exc:  # noqa: BLE001 PDF 失败不阻断 docx 结果
         pdf_path.unlink(missing_ok=True)
         pdf_path = None
         pdf_status = "failed"
         pdf_error = str(exc)[:300]
     _progress(94, "保存优化结果")
+    validation_warnings = list(docx_validation.get("warnings") or [])
+    validation_warnings.extend(pdf_validation.get("warnings") or [])
     diff = {
         "template_id": template_id,
         "template_name": tpl["name"],
+        "template_version": RESUME_TEMPLATE_VERSION,
         "job_code": job_code,
         "source_upload_id": upload["id"],
         "changes": changes,
         "rejected": rejected,
         "suggestions": suggestions,
+        "reorder": reorders,
+        "metrics": {"before": before_metrics, "after": after_metrics},
+        "validation": {
+            "ok": not validation_warnings,
+            "docx": docx_validation,
+            "pdf": pdf_validation,
+            "warnings": validation_warnings,
+        },
     }
     if accepted_from:
         diff["accepted_from"] = accepted_from
@@ -740,11 +982,17 @@ def run_optimize_task(
             try:
                 from server.app.services.resume_store import update_suggestion_state
 
-                update_suggestion_state(
-                    int(accepted_from["document_id"]),
-                    int(accepted_from["suggestion_index"]),
-                    "accepted",
-                )
+                indices: list[int] = []
+                if accepted_from.get("suggestion_indices"):
+                    indices = [int(x) for x in accepted_from["suggestion_indices"]]
+                elif "suggestion_index" in accepted_from:
+                    indices = [int(accepted_from["suggestion_index"])]
+                for idx in indices:
+                    update_suggestion_state(
+                        int(accepted_from["document_id"]),
+                        idx,
+                        "accepted",
+                    )
             except Exception:  # noqa: BLE001 状态回写失败不影响新简历产物
                 pass
     except Exception:
@@ -765,6 +1013,8 @@ def run_optimize_task(
         "changes_count": len(changes),
         "rejected": len(rejected),
         "suggestions": len(suggestions),
+        "reordered": len(reorders),
+        "warnings": len(validation_warnings),
         "pdf_status": pdf_status,
         "pdf_available": pdf_status == "ready",
         "依据": f"resume_document #{doc_id}",

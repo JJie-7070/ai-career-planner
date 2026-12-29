@@ -35,7 +35,7 @@
               <input ref="resumeInput" type="file" accept=".docx,.pdf" style="display: none" @change="onResumeFile" />
             </div>
             <div class="tip-line">
-              仅基于原简历事实改写，不覆盖原简历；支持 .docx / .pdf（10MB 内）。
+              仅基于原简历事实改写，不覆盖原简历；改写内容与模板版式仅供参考，请核对后使用；支持 .docx / .pdf（10MB 内）。
             </div>
 
             <!-- 优化表单 -->
@@ -116,6 +116,52 @@
                 </el-tag>
               </div>
 
+              <div v-if="metrics" class="metrics-box">
+                <div class="metrics-title">优化前后对比</div>
+                <div class="metrics-grid">
+                  <div class="metric-cell">
+                    <span class="metric-label">岗位关键词覆盖</span>
+                    <span class="metric-value">
+                      {{ pct(metrics.before.keyword_hit_rate) }} → {{ pct(metrics.after.keyword_hit_rate) }}
+                    </span>
+                  </div>
+                  <div class="metric-cell">
+                    <span class="metric-label">量化要点占比</span>
+                    <span class="metric-value">
+                      {{ pct(metrics.before.quantified_rate) }} → {{ pct(metrics.after.quantified_rate) }}
+                    </span>
+                  </div>
+                  <div class="metric-cell">
+                    <span class="metric-label">行动表达率</span>
+                    <span class="metric-value">
+                      {{ pct(metrics.before.action_verb_rate) }} → {{ pct(metrics.after.action_verb_rate) }}
+                    </span>
+                  </div>
+                  <div class="metric-cell">
+                    <span class="metric-label">关键词命中</span>
+                    <span class="metric-value">
+                      {{ metrics.before.keyword_hits }}/{{ metrics.before.keyword_total }} →
+                      {{ metrics.after.keyword_hits }}/{{ metrics.after.keyword_total }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <el-alert
+                v-if="detail.diff?.reorder?.length"
+                type="info"
+                :closable="false"
+                class="reorder-tip"
+                :title="`已按岗位相关度调整 ${detail.diff.reorder.length} 处经历/要点顺序（仅调整顺序，未改动事实）`"
+              />
+              <el-alert
+                v-for="(w, wi) in detail.diff?.validation?.warnings || []"
+                :key="'w' + wi"
+                type="warning"
+                :closable="false"
+                class="reject-alert"
+                :title="w"
+              />
+
               <div class="sec-head-row">
                 <h4 class="sec-title">改写对比</h4>
                 <el-button
@@ -171,7 +217,22 @@
                 <div v-if="pendingSuggestions.length" class="suggest-hint">
                   这些是岗位相关但原简历没有依据的方向，系统不会自动写入；采纳后会按你确认的内容重新生成一份新简历。
                 </div>
+                <div v-if="pendingSuggestions.length" class="batch-bar">
+                  <el-checkbox
+                    v-if="pendingSuggestions.length > 1"
+                    :model-value="allPicked"
+                    @change="toggleAllPicked"
+                  >全选</el-checkbox>
+                  <el-button size="small" type="primary" :disabled="!pickedCount" @click="openBatchApply">
+                    采纳所选（{{ pickedCount }} 条）并重新生成
+                  </el-button>
+                </div>
                 <div v-for="s in pendingSuggestions" :key="'s' + s.index" class="suggest-row">
+                  <el-checkbox
+                    class="suggest-pick"
+                    :model-value="!!batchPick[s.index]"
+                    @change="(v) => setBatchPick(s.index, v)"
+                  />
                   <div class="suggest-main">
                     <el-tag size="small" type="warning" effect="plain">{{ s.section || '补充建议' }}</el-tag>
                     <span class="suggest-text">{{ s.text }}</span>
@@ -264,6 +325,30 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="batchDialog.visible" title="批量采纳建议并重新生成" width="640px">
+      <div class="apply-hint">
+        确认后会按你填写的内容写入新简历并重新生成文件；原简历与旧优化文档保持不变。补充内容必须是你真实具备的经历，生成结果请核对后使用。
+      </div>
+      <div v-for="it in batchDialog.items" :key="it.index" class="batch-item">
+        <div class="batch-item-head">
+          <el-tag size="small" type="warning" effect="plain">{{ it.section || '补充建议' }}</el-tag>
+          <span class="batch-sug">{{ it.suggestion }}</span>
+        </div>
+        <el-input
+          v-model="it.text"
+          type="textarea"
+          :rows="2"
+          :placeholder="it.isObjective ? '填写确认后的求职意向' : '请填写你确实具备的真实内容'"
+        />
+      </div>
+      <template #footer>
+        <el-button @click="batchDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="batchDialog.loading" @click="confirmBatchApply">
+          确认并重新生成
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -273,6 +358,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   applyResumeSuggestion,
+  applyResumeSuggestionsBatch,
   getMatchHistory,
   getPortrait,
   getResumeDocument,
@@ -322,6 +408,17 @@ const applyDialog = ref({
   placeholder: '',
 })
 
+const batchPick = ref({})
+const batchDialog = ref({ visible: false, loading: false, items: [] })
+const metrics = computed(() => detail.value?.diff?.metrics || null)
+const pct = (v) => `${Math.round((Number(v) || 0) * 100)}%`
+const pickedIndices = computed(() =>
+  pendingSuggestions.value.filter((s) => batchPick.value[s.index]).map((s) => s.index)
+)
+const pickedCount = computed(() => pickedIndices.value.length)
+const allPicked = computed(
+  () => pendingSuggestions.value.length > 0 && pickedCount.value === pendingSuggestions.value.length
+)
 const suggestionStates = computed(() => detail.value?.diff?.suggestion_states || {})
 const suggestionList = computed(() =>
   (detail.value?.diff?.suggestions || []).map((s, index) => ({
@@ -402,6 +499,7 @@ const loadDetail = async (docId) => {
     diffOpen.value = true
     basisOpen.value = {}
     showIgnored.value = false
+    batchPick.value = {}
   } catch {
     detail.value = null
   }
@@ -421,8 +519,8 @@ const openApplySuggestion = (s) => {
     section: s.section || '',
     text: isObjective ? (s.text || '') : '',
     hint: isObjective
-      ? '确认后将把求职意向调整为下面的内容，并重新生成一份新简历（不覆盖原简历）。'
-      : '请填写你确实具备的真实内容；系统会把它写入新简历，并保留原简历不变。',
+      ? '确认后将把求职意向调整为下面的内容，并重新生成一份新简历（不覆盖原简历）。生成结果请核对后使用。'
+      : '请填写你确实具备的真实内容；系统会把它写入新简历，并保留原简历不变。生成结果请核对后使用。',
     placeholder: isObjective ? '填写确认后的求职意向' : '例如：我确实有 Hive/Spark 课程项目经历，具体做了……',
   }
 }
@@ -450,6 +548,63 @@ const confirmApplySuggestion = async () => {
   }
 }
 
+const setBatchPick = (index, value) => {
+  batchPick.value = { ...batchPick.value, [index]: !!value }
+}
+
+const toggleAllPicked = (value) => {
+  const next = {}
+  for (const s of pendingSuggestions.value) next[s.index] = !!value
+  batchPick.value = next
+}
+
+const openBatchApply = () => {
+  if (!pickedCount.value) return
+  const picked = pendingSuggestions.value.filter((s) => batchPick.value[s.index])
+  batchDialog.value = {
+    visible: true,
+    loading: false,
+    items: picked.map((s) => {
+      const isObjective = /求职意向|objective/i.test(s.section || '')
+      return {
+        index: s.index,
+        section: s.section || '',
+        suggestion: s.text || '',
+        isObjective,
+        text: isObjective ? (s.text || '') : '',
+      }
+    }),
+  }
+}
+
+const confirmBatchApply = async () => {
+  if (!detail.value || batchDialog.value.loading) return
+  const items = batchDialog.value.items || []
+  if (!items.length) return
+  if (items.some((it) => !(it.text || '').trim())) {
+    ElMessage.warning('请为每条建议填写确认后的真实内容')
+    return
+  }
+  if (items.filter((it) => it.isObjective).length > 1) {
+    ElMessage.warning('一次只能采纳一条求职意向建议')
+    return
+  }
+  batchDialog.value.loading = true
+  try {
+    const { task_id } = await applyResumeSuggestionsBatch(detail.value.id, {
+      student_id: studentId.value,
+      items: items.map((it) => ({ index: it.index, text: it.text.trim() })),
+    })
+    const res = await pollTask(task_id, () => {})
+    batchDialog.value.visible = false
+    ElMessage.success(`已按确认内容采纳 ${items.length} 条建议并生成新的优化简历`)
+    await loadOverview()
+    if (res.document_id) await loadDetail(res.document_id)
+  } finally {
+    batchDialog.value.loading = false
+  }
+}
+
 const ignoreSuggestion = async (index) => {
   if (!detail.value) return
   try {
@@ -467,7 +622,7 @@ const startOptimize = async () => {
   const jobName = jobOptions.value.find((j) => j.job_code === jobCode.value)?.职位名称 || jobCode.value
   try {
     await ElMessageBox.confirm(
-      `将按「${jobName}」与模板「${currentTemplate.value?.name || templateId.value}」改写简历并生成新文件（约 30-60 秒，将消耗一次 AI 生成）。\n只基于原始简历已有事实改写，不编造经历、技能或数字；输出新文件，不覆盖原始简历。`,
+      `将按「${jobName}」与模板「${currentTemplate.value?.name || templateId.value}」改写简历并生成新文件（约 30-60 秒，将消耗一次 AI 生成）。\n只基于原始简历已有事实改写，不编造经历、技能或数字；输出新文件，不覆盖原始简历。\n改写内容与模板版式仅供参考，请自行核对后使用。`,
       '开始优化简历',
       { type: 'info', confirmButtonText: '确认优化', cancelButtonText: '取消' }
     )
@@ -489,6 +644,7 @@ const startOptimize = async () => {
     })
     ElMessage.success(
       `优化完成：采用改写 ${res.changes ?? 0} 处` +
+      (res.reordered ? `，按岗位相关度调整 ${res.reordered} 处顺序` : '') +
       (res.rejected ? `，另有 ${res.rejected} 处因缺少原文依据未采用` : '') +
       (res.pdf_available ? '，已生成 PDF' : '，PDF 生成失败可稍后重试')
     )
@@ -624,6 +780,18 @@ onMounted(async () => {
 .result-title { font-size: 16px; font-weight: 600; color: var(--warm-text); }
 .result-meta { font-size: 14px; color: var(--warm-text-muted); margin-top: 4px; }
 .stat-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.metrics-box { background: #f7f8fa; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+.metrics-title { font-size: 14px; font-weight: 600; color: var(--warm-text); margin-bottom: 8px; }
+.metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 16px; }
+.metric-cell { display: flex; flex-direction: column; gap: 2px; }
+.metric-label { font-size: 13px; color: var(--warm-text-muted); }
+.metric-value { font-size: 14px; color: var(--warm-text); font-weight: 600; }
+.reorder-tip { margin-bottom: 8px; }
+.batch-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+.suggest-pick { margin-top: 2px; flex-shrink: 0; }
+.batch-item { margin-bottom: 12px; }
+.batch-item-head { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 6px; }
+.batch-sug { font-size: 14px; color: var(--warm-text); line-height: 1.6; }
 .sec-title { margin: 14px 0 8px; color: var(--warm-text); font-weight: 600; }
 .sec-head-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .sec-head-row .sec-title { margin-bottom: 8px; }

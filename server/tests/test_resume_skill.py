@@ -8,10 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 from docx import Document
+from docx.oxml.ns import qn
 
 from server.app.core.db import get_conn
 from server.app.models.resume import ResumeRewriteItem, ResumeRewritePlan, ResumeSuggestion
-from server.app.services import resume_pdf, resume_skill, resume_store
+from server.app.services import resume_optimizer, resume_pdf, resume_skill, resume_store
 from server.app.services.resume_pdf import PdfConvertError
 from server.app.services.resume_skill import (
     parse_resume_text,
@@ -114,7 +115,9 @@ class TestParse:
                 "match": {"技能匹配": {"missing_skills": [], "matched_skills": ["Java"]}},
             },
         )
-        assert "优先改写 2-4 条与目标岗位最相关的条目" in prompt
+        assert "候选改写条目" in prompt
+        assert "覆盖候选列表中所有与目标岗位直接相关的条目" in prompt
+        assert "禁止只做同义词替换" in prompt
 
 
 class TestFactValidation:
@@ -240,6 +243,36 @@ class TestRender:
         assert normal.paragraph_format.line_spacing == 1.0
         assert normal.paragraph_format.space_after.pt == 0
 
+    @pytest.mark.parametrize("template_id", ["tech", "campus", "data"])
+    def test_templates_explicit_fonts_and_docx_validation(self, template_id):
+        content = parse_resume_text(RESUME_TEXT)
+        data = render_resume_docx(template_id, content)
+        doc = Document(io.BytesIO(data))
+        for name in ("Normal", "Title", "Heading 1"):
+            rpr = doc.styles[name].element.find(qn("w:rPr"))
+            rfonts = rpr.find(qn("w:rFonts")) if rpr is not None else None
+            assert rfonts is not None
+            for attr in ("w:asciiTheme", "w:eastAsiaTheme", "w:hAnsiTheme", "w:cstheme"):
+                assert rfonts.get(qn(attr)) is None
+            assert rfonts.get(qn("w:eastAsia")) == "微软雅黑"
+        check = resume_skill.validate_rendered_docx(data, content)
+        assert check["ok"] is True
+        assert check["font_ok"] is True
+
+    def test_contact_label_kept_on_new_line(self):
+        text = (
+            "张三\n"
+            "女 · 2002.12 ｜ 某大学 · 本科 ｜ 13800001111 ｜ a@b.com ｜\n"
+            "意向城市：广州 / 深圳\n"
+            "教育背景\n某大学 计算机 本科\n"
+        )
+        content = parse_resume_text(text)
+        assert content.contact.endswith("意向城市：广州 / 深圳")
+        assert content.contact_lines and content.contact_lines[-1] == "意向城市：广州 / 深圳"
+        doc = Document(io.BytesIO(render_resume_docx("tech", content)))
+        para = next(p for p in doc.paragraphs if "意向城市" in p.text)
+        assert "<w:br" in para._p.xml
+
     def test_render_empty_section_removes_heading(self):
         content = parse_resume_text("李四\n电话 13900002222\n\n教育背景\nXX大学 计算机 本科\n")
         data = render_resume_docx("tech", content)
@@ -273,6 +306,12 @@ class TestPipeline:
         doc_row = get_resume_document(result["document_id"])
         assert doc_row["student_id"] == student_id
         assert len(doc_row["diff"]["changes"]) == 1
+        diff = doc_row["diff"]
+        assert diff["template_version"] == resume_skill.RESUME_TEMPLATE_VERSION
+        assert set(diff["metrics"]) == {"before", "after"}
+        assert "keyword_hit_rate" in diff["metrics"]["after"]
+        assert "warnings" in diff["validation"]
+        assert "reorder" in diff
         out_file = abs_path(doc_row["output_path"])
         assert out_file.exists()
         text = "\n".join(p.text for p in Document(str(out_file)).paragraphs)
@@ -569,3 +608,106 @@ class TestPdfWrappedResume:
         )])
         _, changes, rejected, _ = validate_rewrite_plan(plan, WRAPPED_RESUME, content)
         assert changes == [] and rejected == []
+
+
+class TestOptimizer:
+    CTX = {
+        "job": {
+            "职位名称": "Java工程师",
+            "公司全称": "测试公司",
+            "职位描述": "要求熟悉 Spring Boot 与 MySQL，负责后端接口开发",
+        },
+        "portrait": {"专业技能": ["Java：熟悉", "Spring Boot：熟悉", "MySQL：熟悉"]},
+        "match": {"技能匹配": {"matched_skills": ["Java"], "missing_skills": ["MySQL"]}},
+    }
+
+    def test_reorder_moves_relevant_bullet_first_without_loss(self):
+        content = parse_resume_text(RESUME_TEXT)
+        before = content.projects[0].bullets[:]
+        new_content, reorders = resume_optimizer.reorder_resume(content, self.CTX)
+        assert reorders
+        assert "Spring Boot" in new_content.projects[0].bullets[0]
+        assert sorted(new_content.projects[0].bullets) == sorted(before)
+        assert content.projects[0].bullets == before
+
+    def test_candidates_prioritize_job_relevant_items(self):
+        content = parse_resume_text(RESUME_TEXT)
+        cands = resume_optimizer.select_rewrite_candidates(content, self.CTX, limit=4)
+        assert cands and len(cands) <= 4
+        assert any("Spring Boot" in c["text"] for c in cands[:2])
+
+    def test_metrics_shape_and_determinism(self):
+        content = parse_resume_text(RESUME_TEXT)
+        m1 = resume_optimizer.compute_resume_metrics(content, self.CTX)
+        m2 = resume_optimizer.compute_resume_metrics(content, self.CTX)
+        assert m1 == m2
+        for key in ("keyword_hit_rate", "quantified_rate", "action_verb_rate", "relevant_first_ratio"):
+            assert 0 <= m1[key] <= 1
+        assert m1["keyword_total"] >= 2
+
+
+class TestBatchApplySuggestions:
+    def test_batch_apply_creates_new_doc_and_marks_states(self, skill_env, monkeypatch):
+        from fastapi.testclient import TestClient
+        from server.app.main import app
+
+        student_id = _seed_student_and_job()
+        staged = stage_resume_file("resume.docx", b"x")
+        upload_id = commit_resume_upload(student_id, staged, "resume.docx", RESUME_TEXT)
+        out = skill_env / "resumes" / str(student_id) / "opt.docx"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"docx")
+        doc_id = resume_store.save_resume_document(
+            student_id, "CC_JAVA", "tech", upload_id, out,
+            {
+                "changes": [],
+                "rejected": [],
+                "suggestions": [
+                    {"section": "专业技能", "text": "建议补充 Docker", "reason": "岗位要求"},
+                    {"section": "求职意向", "text": "Java 后端开发工程师", "reason": "贴合岗位"},
+                ],
+            },
+        )
+        plan = ResumeRewritePlan(rewrites=[])
+        monkeypatch.setattr(resume_skill, "chat_json", lambda *a, **kw: (plan, {}))
+
+        def fake_pdf(src, dst, **kwargs):
+            Path(dst).write_bytes(b"%PDF-1.4\nfake")
+            return Path(dst)
+
+        monkeypatch.setattr(resume_skill, "convert_docx_to_pdf", fake_pdf)
+        client = TestClient(app)
+        r_bad = client.post(
+            f"/api/resumes/documents/{doc_id}/suggestions/apply",
+            json={"student_id": student_id, "items": [{"index": 0, "text": ""}]},
+        )
+        assert r_bad.status_code == 400
+        r_dup = client.post(
+            f"/api/resumes/documents/{doc_id}/suggestions/apply",
+            json={"student_id": student_id, "items": [
+                {"index": 0, "text": "a"}, {"index": 0, "text": "b"},
+            ]},
+        )
+        assert r_dup.status_code == 400
+        r = client.post(
+            f"/api/resumes/documents/{doc_id}/suggestions/apply",
+            json={"student_id": student_id, "items": [
+                {"index": 0, "text": "熟悉 Docker 基础命令与容器部署"},
+                {"index": 1, "text": "Java 后端开发工程师"},
+            ]},
+        )
+        assert r.status_code == 200
+        task_id = r.json()["task_id"]
+        task = client.get(f"/api/tasks/{task_id}").json()
+        assert task.get("status") == "done" or task.get("result")
+        docs = resume_store.list_resume_documents(student_id)
+        assert len(docs) >= 2
+        new_doc = resume_store.get_resume_document(docs[0]["id"])
+        assert new_doc["id"] != doc_id
+        text = "\n".join(p.text for p in Document(str(abs_path(new_doc["output_path"]))).paragraphs)
+        assert "熟悉 Docker 基础命令与容器部署" in text
+        assert "Java 后端开发工程师" in text
+        old = resume_store.get_resume_document(doc_id)
+        states = old["diff"].get("suggestion_states") or {}
+        assert states.get("0", {}).get("status") == "accepted"
+        assert states.get("1", {}).get("status") == "accepted"

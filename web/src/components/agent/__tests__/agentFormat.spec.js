@@ -23,6 +23,8 @@ describe('agentFormat', () => {
     expect(toolLabel('create_profile_from_upload')).toBe('上传简历生成画像')
     expect(confirmDesc('create_plan')).toContain('成长计划')
     expect(confirmDesc('update_profile_from_text')).toContain('不改动五维与竞争力')
+    expect(confirmDesc('optimize_resume')).toContain('仅供参考')
+    expect(confirmDesc('optimize_resume')).toContain('核对')
     expect(confirmDesc('remove_profile_skill')).toContain('移除该技能')
     expect(formatArgs({ skill: 'BI' })).toBe('技能：BI')
     const matrixDesc = confirmDesc('refresh_direction_matrix')

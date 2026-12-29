@@ -17,7 +17,11 @@ from fastapi.responses import FileResponse
 from server.app.core.auth import get_optional_user
 from server.app.core.db import get_conn
 from server.app.core.ownership import assert_student_access
-from server.app.models.resume import ResumeOptimizeRequest, ResumeSuggestionApplyRequest
+from server.app.models.resume import (
+    ResumeOptimizeRequest,
+    ResumeSuggestionApplyRequest,
+    ResumeSuggestionsBatchApplyRequest,
+)
 from server.app.services.resume_parser import ResumeParseError, parse_resume
 from server.app.services.resume_pdf import PdfConvertError
 from server.app.services.resume_skill import (
@@ -237,6 +241,69 @@ def apply_suggestion(
             objective_override=objective_override,
             confirmed_supplements=confirmed_supplements,
             accepted_from={"document_id": doc_id, "suggestion_index": index},
+        ),
+    )
+    return {"task_id": task_id, "type": "resume_optimize"}
+
+
+@router.post("/documents/{doc_id}/suggestions/apply")
+def apply_suggestions_batch(
+    doc_id: int,
+    req: ResumeSuggestionsBatchApplyRequest,
+    background_tasks: BackgroundTasks,
+    user: dict | None = Depends(get_optional_user),
+) -> dict:
+    """批量采纳待确认建议并按确认内容一次重新生成新简历（不覆盖原简历/旧文档）。"""
+    doc = get_resume_document(doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail=f"优化简历不存在：{doc_id}")
+    if int(doc["student_id"]) != int(req.student_id):
+        raise HTTPException(status_code=403, detail="该简历文档不属于当前学生，禁止访问")
+    assert_student_access(req.student_id, user)
+    suggestions = (doc.get("diff") or {}).get("suggestions") or []
+    seen: set[int] = set()
+    objective_override: str | None = None
+    confirmed_supplements: list[dict] = []
+    for item in req.items:
+        idx = int(item.index)
+        if idx < 0 or idx >= len(suggestions):
+            raise HTTPException(status_code=404, detail="建议不存在")
+        if idx in seen:
+            raise HTTPException(status_code=400, detail="重复选择同一条建议")
+        seen.add(idx)
+        suggestion = suggestions[idx]
+        section = str(suggestion.get("section") or "")
+        text = (item.text or "").strip()
+        is_objective = "求职意向" in section or section.lower() == "objective"
+        if is_objective:
+            if objective_override is not None:
+                raise HTTPException(status_code=400, detail="一次只能采纳一条求职意向建议")
+            objective_override = text or str(suggestion.get("text") or "").strip()
+            if not objective_override:
+                raise HTTPException(status_code=400, detail="请填写确认后的求职意向")
+        else:
+            if not text:
+                raise HTTPException(status_code=400, detail="请填写你确实具备的真实内容后再重新生成")
+            confirmed_supplements.append({"section": section, "text": text})
+    accepted_from = {"document_id": doc_id, "suggestion_indices": sorted(seen)}
+    task_id = submit_task(
+        background_tasks,
+        "resume_optimize",
+        {
+            "student_id": int(doc["student_id"]),
+            "job_code": doc["job_code"],
+            "template_id": doc["template_id"],
+            "accepted_from": accepted_from,
+        },
+        lambda progress: run_optimize_task(
+            int(doc["student_id"]),
+            doc["job_code"],
+            doc["template_id"],
+            source_upload_id=int(doc.get("source_upload_id") or 0) or None,
+            progress=progress,
+            objective_override=objective_override,
+            confirmed_supplements=confirmed_supplements,
+            accepted_from=accepted_from,
         ),
     )
     return {"task_id": task_id, "type": "resume_optimize"}

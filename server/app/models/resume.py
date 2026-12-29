@@ -21,6 +21,7 @@ class ResumeContent(BaseModel):
 
     name: str = ""
     contact: str = ""
+    contact_lines: list[str] = Field(default_factory=list, description="联系方式按语义拆分的行")
     objective: str = ""
     education: list[ResumeBlock] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
@@ -72,3 +73,17 @@ class ResumeSuggestionApplyRequest(BaseModel):
 
     student_id: int
     text: str = ""
+
+
+class ResumeSuggestionApplyItem(BaseModel):
+    """批量采纳中的单条建议：index 为建议序号，text 为用户确认后的真实内容。"""
+
+    index: int = Field(ge=0)
+    text: str = ""
+
+
+class ResumeSuggestionsBatchApplyRequest(BaseModel):
+    """批量采纳待确认建议并一次重新生成简历。"""
+
+    student_id: int
+    items: list[ResumeSuggestionApplyItem] = Field(min_length=1)

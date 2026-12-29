@@ -51,7 +51,7 @@ export const confirmName = (tool) => toolLabel(tool)
 export const CONFIRM_DESCS = {
   run_match: '执行岗位匹配并自动生成匹配结果与生涯规划（约 1 分钟，将消耗一次 AI 生成）',
   create_report: '单独生成或重新生成一份生涯报告/生涯规划（约 1 分钟，将消耗一次 AI 生成）',
-  optimize_resume: '按所选岗位与模板改写简历并生成新文件（将消耗一次 AI 生成）',
+  optimize_resume: '按所选岗位与模板改写简历并生成新文件（将消耗一次 AI 生成；改写内容与模板版式仅供参考，请自行核对后使用）',
   start_mock_interview: '创建一场模拟面试并进入面试页',
   sync_profile_from_task: '把任务技能记入画像并更新当前岗位匹配结果（画像更新不调用 AI）',
   update_profile_from_text: '把这段补充信息抽取为画像事实并更新画像（将消耗一次 AI 生成，不改动五维与竞争力）',
