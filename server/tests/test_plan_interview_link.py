@@ -15,6 +15,7 @@ from server.app.services.learning_plan import (
     create_plan,
     get_plan,
     list_plans,
+    regenerate_plan,
     update_task_status,
 )
 
@@ -324,3 +325,112 @@ def test_migration_v11_columns_present():
         conn.close()
     assert "seed_sources" in plan_cols
     assert {"source_type", "source_ref_id", "source_skill"} <= task_cols
+
+
+def test_regenerate_plan_uses_plan_job_and_archives_old(monkeypatch):
+    student = _insert_student()
+    _insert_report(student, "CC1", ["报告任务 A"])
+    _patch_refine(monkeypatch)
+    old = create_plan(student, "CC1", 10)
+    new = regenerate_plan(old["id"], weekly_hours=8)
+    assert new["id"] != old["id"]
+    assert new["student_id"] == student
+    assert new["job_code"] == "CC1"
+    assert new["weekly_hours"] == 8
+    assert new["status"] == "active"
+    assert get_plan(old["id"])["status"] == "archived"
+
+
+def test_regenerate_plan_rejects_archived_and_mismatched_session(monkeypatch):
+    student = _insert_student()
+    _insert_report(student, "CC1", ["报告任务 A"])
+    _patch_refine(monkeypatch)
+    old = create_plan(student, "CC1", 10)
+    session_cc2 = _insert_interview(student, "CC2", ["Redis"])
+    with pytest.raises(ValueError, match="岗位"):
+        regenerate_plan(old["id"], interview_session_id=session_cc2)
+    new = regenerate_plan(old["id"], weekly_hours=8)
+    with pytest.raises(ValueError, match="旧计划"):
+        regenerate_plan(old["id"])
+    assert get_plan(new["id"])["status"] == "active"
+
+
+def test_api_regenerate_plan(monkeypatch):
+    from server.app.main import app
+
+    student = _insert_student()
+    _insert_report(student, "CC1", ["报告任务 A"])
+    _patch_refine(monkeypatch)
+    plan = create_plan(student, "CC1", 10)
+    session_cc2 = _insert_interview(student, "CC2", ["Redis"])
+    client = TestClient(app)
+    bad = client.post(
+        f"/api/plans/{plan['id']}/regenerate",
+        json={"weekly_hours": 8, "interview_session_id": session_cc2},
+    )
+    assert bad.status_code == 400
+    ok = client.post(f"/api/plans/{plan['id']}/regenerate", json={"weekly_hours": 8})
+    assert ok.status_code == 200
+    data = ok.json()
+    assert data["job_code"] == "CC1" and data["weekly_hours"] == 8
+    assert get_plan(plan["id"])["status"] == "archived"
+
+
+def test_seed_id_alignment_keeps_source_and_fallback(monkeypatch):
+    class MT(BaseModel):
+        阶段: str = "短期"
+        seed_id: str = ""
+        事项: str
+        标题: str = ""
+
+    class PD(BaseModel):
+        标题: str = "对齐测试计划"
+        任务: list[MT] = Field(default_factory=list)
+
+    student = _insert_student()
+    report_id = _insert_report(student, "CC1", ["报告任务 A"])
+    session_id = _insert_interview(student, "CC1", ["Redis"])
+
+    def fake_refine(seeds, weekly_hours, job_name, *args, **kwargs):
+        # 只返回报告种子（S2）的任务，Redis 种子（S1）缺失，应由兜底任务补齐
+        return PD(标题="对齐测试计划", 任务=[MT(seed_id="S2", 事项="报告任务 A 细化")])
+
+    monkeypatch.setattr(lp, "_refine", fake_refine)
+    plan = create_plan(student, "CC1", 10)
+    report_task = next(t for t in plan["任务"] if t["source_type"] == "report")
+    interview_task = next(t for t in plan["任务"] if t["source_type"] == "interview")
+    assert report_task["source_ref_id"] == report_id
+    assert interview_task["source_ref_id"] == session_id
+    assert interview_task["source_skill"] == "Redis"
+    assert "Redis" in interview_task["事项"]
+
+
+def test_append_interview_tasks_falls_back_when_llm_returns_fewer(monkeypatch):
+    class MT(BaseModel):
+        阶段: str = "短期"
+        seed_id: str = ""
+        事项: str
+        标题: str = ""
+
+    class PD(BaseModel):
+        标题: str = "追加测试"
+        任务: list[MT] = Field(default_factory=list)
+
+    student = _insert_student()
+    _insert_report(student, "CC1", ["报告任务 A"])
+    _patch_refine(monkeypatch)
+    plan = create_plan(student, "CC1", 10)
+    session_id = _insert_interview(student, "CC1", ["Redis", "Kafka"])
+
+    def fake_refine(seeds, weekly_hours, job_name, *args, **kwargs):
+        # 只返回第二个种子的任务，第一个种子应走确定性兜底
+        target = seeds[1]
+        return PD(标题="追加测试", 任务=[MT(seed_id=target["seed_id"], 事项=target["事项"])])
+
+    monkeypatch.setattr(lp, "_refine", fake_refine)
+    res = append_interview_tasks(plan["id"], session_id)
+    assert res["tasks_added"] == 2
+    assert set(res["added_skills"]) == {"Redis", "Kafka"}
+    updated = get_plan(plan["id"])
+    added = [t for t in updated["任务"] if t["source_type"] == "interview"]
+    assert {t["source_skill"] for t in added} == {"Redis", "Kafka"}

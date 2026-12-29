@@ -34,10 +34,20 @@ export const setGuideNotice = (notice) => {
     guideNotice.value = null
     return
   }
+  let action = null
+  if (notice.action?.to) {
+    action = { label: notice.action.label || '前往', to: notice.action.to }
+  } else if (notice.action?.kind === 'login') {
+    action = {
+      label: notice.action.label || '去登录',
+      kind: 'login',
+      switching: !!notice.action.switching,
+    }
+  }
   guideNotice.value = {
     title: notice.title || '',
     message: notice.message,
-    action: notice.action?.to ? { label: notice.action.label || '前往', to: notice.action.to } : null,
+    action,
   }
 }
 export const clearGuideNotice = () => {

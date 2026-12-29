@@ -13,7 +13,7 @@
             :closable="true"
             class="prereq-hint"
           >
-            <el-button size="small" plain type="primary" @click="router.push(prereqHint.path)">
+            <el-button size="small" plain type="primary" @click="runPrereqHint">
               {{ prereqHint.label }}
             </el-button>
           </el-alert>
@@ -65,7 +65,7 @@
           :closable="true"
           class="prereq-hint"
         >
-          <el-button size="small" plain type="primary" @click="router.push(prereqHint.path)">
+          <el-button size="small" plain type="primary" @click="runPrereqHint">
             {{ prereqHint.label }}
           </el-button>
         </el-alert>
@@ -562,7 +562,9 @@ import {
 import ProgressSteps from '../components/ProgressSteps.vue'
 import RadarChart from '../components/RadarChart.vue'
 import { flow, setFlow, clearFlow } from '../composables/useFlow'
+import { openAuthDialog } from '../composables/useAuth'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
+import { describeProfileAccessError } from '../utils/profileAccess'
 import { profileLabel } from '../utils/profileLabel'
 
 const props = defineProps({
@@ -587,6 +589,25 @@ const items = ref([])
 const loadingList = ref(false)
 // 前置提醒（非阻塞）：无画像 / 未匹配 / 画像失效时在生成面板内联提示，不遮挡列表与详情
 const prereqHint = ref(null)
+const prereqFromInfo = (info) => {
+  const action = info.action || {}
+  return {
+    message: info.message,
+    label: action.label || '前往学生画像',
+    path: action.to || '',
+    kind: action.kind || 'route',
+    switching: !!action.switching,
+  }
+}
+const runPrereqHint = () => {
+  const hint = prereqHint.value
+  if (!hint) return
+  if (hint.kind === 'login') {
+    openAuthDialog('login', !!hint.switching)
+    return
+  }
+  if (hint.path) router.push(hint.path)
+}
 
 // 生成阶段进度：任务真实阶段驱动（M2），elapsed 仅计时展示
 const genSteps = ['分析画像与岗位差距', '整理参考依据', '生成报告内容', '检查完整性并保存']
@@ -816,7 +837,7 @@ const retryGenerate = async () => {
     successMsg: '匹配结果与生涯规划已生成',
   })
 }
-defineExpose({ showGenerateEntry, generateForMatch })
+defineExpose({ showGenerateEntry, generateForMatch, isGenerating: () => generating.value })
 const report = computed(() => detail.value?.report || {})
 const matchAnalysis = computed(() => report.value.匹配分析 || {})
 const careerGoal = computed(() => report.value.职业目标与路径 || {})
@@ -1137,13 +1158,14 @@ onMounted(async () => {
   const savedSid = Number(
     route.query.student_id || props.initialStudentId || flow.student_id || currentStudentId.value || onlyStudentId || 0
   )
+  let profileAccessFailed = false
   if (!savedSid) {
     if (!Number(route.query.report_id)) {
       prereqHint.value = { message: '生成生涯报告需要先完成学生画像，请上传简历或填写信息', path: '/student', label: '前往学生画像' }
     }
   } else {
     try {
-      await getStudent(savedSid)
+      await getStudent(savedSid, { silent: true })
       if (!flow.student_id) {
         setFlow({
           student_id: savedSid,
@@ -1154,14 +1176,19 @@ onMounted(async () => {
           report_done: false,
         })
       }
-    } catch {
+    } catch (err) {
+      profileAccessFailed = true
       clearFlow()
-      prereqHint.value = { message: '原学生画像已失效，请重新生成画像并完成匹配', path: '/student', label: '前往学生画像' }
+      setCurrentStudent(null)
+      studentId.value = null
+      prereqHint.value = prereqFromInfo(
+        describeProfileAccessError(err, '原学生画像已失效，请重新生成画像并完成匹配')
+      )
     }
   }
 
-  // 预填：优先路由 query，其次流程状态 / 全局当前学生
-  const qStudent = Number(route.query.student_id) || savedSid
+  // 预填：优先路由 query，其次流程状态 / 全局当前学生（画像读取失败时不再使用失效 ID）
+  const qStudent = profileAccessFailed ? 0 : (Number(route.query.student_id) || savedSid)
   if (qStudent) {
     studentId.value = qStudent
     setCurrentStudent(qStudent)

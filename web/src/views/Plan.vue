@@ -64,7 +64,7 @@
           <div class="banner-sub">
             {{ interviewBannerText }}
           </div>
-          <div v-if="planDetail && planDetail.status !== 'archived'" class="reminder-actions">
+          <div v-if="planDetail && planDetail.status !== 'archived' && !interviewJobMismatch" class="reminder-actions">
             <el-button
               v-if="!interviewIncluded && (interviewContext?.weak_skills || []).length"
               size="small"
@@ -475,6 +475,7 @@ import {
   patchPlanTask,
   pollTask,
   reactivatePlan,
+  regeneratePlan as regeneratePlanApi,
   reuploadResume,
   syncTaskProfile,
   updatePlan,
@@ -674,6 +675,18 @@ const hasTargetPlan = computed(() => targetPlans.value.length > 0)
 const showCreateForm = computed(() => !hasTargetPlan.value || createFormOpen.value)
 const interviewSessionId = computed(() => Number(route.query.interview_session_id || 0))
 const sourceUpdates = computed(() => planDetail.value?.source_updates || {})
+// 横幅以当前展开的计划为基准判断岗位，避免与“新建计划默认岗位”混用
+const bannerJobCode = computed(() =>
+  String(planDetail.value?.job_code || queryJobCode.value || jobCode.value || '')
+)
+const bannerHasPlan = computed(() =>
+  plans.value.some((p) => String(p.job_code || '') === bannerJobCode.value)
+)
+const interviewJobMismatch = computed(() => {
+  const sessionJob = String(interviewContext.value?.job_code || '')
+  const planJob = String(planDetail.value?.job_code || '')
+  return Boolean(sessionJob && planJob && sessionJob !== planJob)
+})
 const _textHitsSkill = (text, skill) => {
   const raw = String(skill || '').trim().toLowerCase()
   if (!raw) return false
@@ -701,7 +714,8 @@ const interviewIncluded = computed(() => {
 })
 const interviewBannerText = computed(() => {
   if (!interviewSessionId.value) return ''
-  if (!hasTargetPlan.value) return '当前岗位还没有成长计划，生成时会纳入本场面试薄弱技能。'
+  if (interviewJobMismatch.value) return '本场面试岗位与当前计划岗位不一致，不能加入该计划。'
+  if (!bannerHasPlan.value) return '当前岗位还没有成长计划，生成时会纳入本场面试薄弱技能。'
   if (interviewIncluded.value) return '当前计划已包含本场面试薄弱任务。'
   if (planDetail.value?.status === 'archived') return '当前计划为旧计划，请先设为当前计划后再追加。'
   return '当前计划尚未包含本场面试薄弱项，可追加到当前计划（保留进度）或重新生成。'
@@ -920,14 +934,14 @@ const saveEditTask = async () => {
   }
 }
 
-const doCreatePlan = async (hours, targetCode = '', sessionId = interviewSessionId.value) => {
+const doCreatePlan = async (hours, targetCode = '', sessionId = 0) => {
   creating.value = true
   try {
     const created = await createPlanApi({
       student_id: studentId.value,
       job_code: targetCode || targetJobCode.value || null,
       weekly_hours: Number(hours) || weeklyHours.value,
-      ...(sessionId ? { interview_session_id: sessionId } : {}),
+      ...(sessionId ? { interview_session_id: Number(sessionId) } : {}),
     })
     ElMessage.success('学习计划已生成')
     createFormOpen.value = false
@@ -954,7 +968,13 @@ const createPlan = async () => {
       return
     }
   }
-  await doCreatePlan(weeklyHours.value, targetCode)
+  // 仅当新建岗位与本场面试岗位一致时才携带面试场次，避免后端岗位校验失败
+  const sessionId = interviewSessionId.value
+    && interviewContext.value?.job_code
+    && String(interviewContext.value.job_code) === String(targetCode)
+    ? interviewSessionId.value
+    : 0
+  await doCreatePlan(weeklyHours.value, targetCode, sessionId)
 }
 
 const appendInterviewById = async (sessionId) => {
@@ -985,6 +1005,22 @@ const appendNewerInterview = async () => {
   await appendInterviewById(sourceUpdates.value?.newer_interview?.id)
 }
 
+const doRegenerate = async (planId, hours, sessionId = 0) => {
+  updatingPlan.value = true
+  try {
+    await regeneratePlanApi(planId, {
+      weekly_hours: Number(hours) || weeklyHours.value,
+      ...(sessionId ? { interview_session_id: Number(sessionId) } : {}),
+    })
+    ElMessage.success('成长计划已重新生成')
+    await load()
+  } catch {
+    /* 错误提示由请求拦截器统一弹出 */
+  } finally {
+    updatingPlan.value = false
+  }
+}
+
 const regenerateCurrentPlan = async () => {
   if (!planDetail.value || updatingPlan.value) return
   try {
@@ -996,22 +1032,23 @@ const regenerateCurrentPlan = async () => {
   } catch {
     return
   }
-  updatingPlan.value = true
-  try {
-    const sessionId = interviewSessionId.value || sourceUpdates.value?.newer_interview?.id || 0
-    await createPlanApi({
-      student_id: studentId.value,
-      job_code: targetJobCode.value || planDetail.value.job_code || null,
-      weekly_hours: Number(planDetail.value.weekly_hours) || weeklyHours.value,
-      ...(sessionId ? { interview_session_id: Number(sessionId) } : {}),
-    })
-    ElMessage.success('成长计划已重新生成')
-    await load()
-  } catch {
-    /* 错误提示由请求拦截器统一弹出 */
-  } finally {
-    updatingPlan.value = false
+  // 只有面试场次岗位与当前计划岗位一致（或使用该计划岗位的最新面试）才携带场次
+  const planJob = String(planDetail.value.job_code || '')
+  let sessionId = 0
+  if (
+    interviewSessionId.value
+    && interviewContext.value?.job_code
+    && String(interviewContext.value.job_code) === planJob
+  ) {
+    sessionId = interviewSessionId.value
+  } else if (sourceUpdates.value?.newer_interview?.id) {
+    sessionId = Number(sourceUpdates.value.newer_interview.id)
   }
+  await doRegenerate(
+    planDetail.value.id,
+    Number(planDetail.value.weekly_hours) || weeklyHours.value,
+    sessionId
+  )
 }
 
 const regeneratePlan = async (plan) => {
@@ -1025,7 +1062,8 @@ const regeneratePlan = async (plan) => {
     return
   }
   weeklyHours.value = Number(plan.weekly_hours) || weeklyHours.value
-  await doCreatePlan(plan.weekly_hours, plan.job_code || '')
+  // 卡片菜单按计划自身岗位重生成，不携带页面 URL 中的面试场次
+  await doRegenerate(plan.id, plan.weekly_hours, 0)
 }
 
 const regenerateFromStale = async () => {

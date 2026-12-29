@@ -356,6 +356,7 @@ import Reports from './Reports.vue'
 import { flow, setFlow, clearFlow } from '../composables/useFlow'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
 import { clearGuideNotice, setGuideNotice, useGuideAssistant } from '../composables/useGuideAssistant'
+import { describeProfileAccessError } from '../utils/profileAccess'
 import { profileLabel } from '../utils/profileLabel'
 
 const route = useRoute()
@@ -387,7 +388,7 @@ let compareSeq = 0
 
 // 前置提醒：交给机器人助手展示（不弹窗阻断）；助手关闭时退回轻提示
 const { enabled: guideEnabled } = useGuideAssistant()
-const notifyPrereq = (message, target, label) => {
+const notifyPrereq = (message, action) => {
   if (!guideEnabled.value) {
     ElMessage.warning(message)
     return
@@ -395,7 +396,7 @@ const notifyPrereq = (message, target, label) => {
   setGuideNotice({
     title: '请先完成前置项',
     message,
-    action: { label, to: target },
+    action,
   })
 }
 
@@ -558,8 +559,13 @@ const autoGeneratePlan = async ({ sid, jobCode, jobName }) => {
   })
 }
 
-const doMatch = async () => {
+// autoGenerate：仅「开始匹配」按钮触发生涯规划；权重滑杆/预设只重算匹配，不生成报告
+const doMatch = async ({ autoGenerate = false } = {}) => {
   if (matching.value || comparing.value) return
+  if (reportsRef.value?.isGenerating?.()) {
+    ElMessage.info('正在生成生涯规划，请稍候再试')
+    return
+  }
   if (!studentId.value || !jobCodes.value.length) {
     ElMessage.warning('请先生成画像并选择目标岗位（可多选对比）')
     return
@@ -567,26 +573,27 @@ const doMatch = async () => {
   const sum = sumPct.value || 1
   const weights = Object.fromEntries(weightDims.map((d) => [d, weightsPct[d] / sum]))
   if (jobCodes.value.length === 1) {
-    // 单岗位：匹配结果返回后自动生成对应的生涯规划，合并到同一详情中展示
     matching.value = true
     try {
       result.value = await runMatch({ student_id: studentId.value, job_code: jobCodes.value[0], weights })
       matchResultId.value = Number(result.value.match_result_id || 0)
-      reportDetailOpen.value = false
-      reportsRef.value?.showGenerateEntry()
       setFlow({
         student_id: studentId.value,
         job_code: jobCodes.value[0],
         job_name: result.value.职位名称 || '',
         match_done: true,
-        report_done: false,
+        ...(autoGenerate ? { report_done: false } : {}),
       })
       setCurrentStudent(studentId.value)
-      await autoGeneratePlan({
-        sid: studentId.value,
-        jobCode: jobCodes.value[0],
-        jobName: result.value.职位名称 || '',
-      })
+      if (autoGenerate) {
+        reportDetailOpen.value = false
+        reportsRef.value?.showGenerateEntry()
+        await autoGeneratePlan({
+          sid: studentId.value,
+          jobCode: jobCodes.value[0],
+          jobName: result.value.职位名称 || '',
+        })
+      }
     } finally {
       matching.value = false
     }
@@ -613,9 +620,10 @@ const doMatch = async () => {
     if (seq === compareSeq) comparing.value = false
   }
 }
-const match = () => doMatch()
+const match = () => doMatch({ autoGenerate: true })
 const onWeightChange = () => {
-  if (result.value) doMatch() // 已有单岗位结果时滑杆释放即实时重算
+  // 滑杆/预设只重算匹配结果，不自动生成报告（已有单岗位结果时实时重算）
+  if (result.value) doMatch({ autoGenerate: false })
 }
 
 // ---- 对比视图派生数据 ----
@@ -764,12 +772,12 @@ onMounted(async () => {
   const savedSid = Number(flow.student_id || currentStudentId.value || onlyStudentId || 0)
   if (!savedSid && !matchPrefill) {
     if (!route.query.report_id) {
-      notifyPrereq('尚未生成学生画像，请先上传简历或填写信息', '/student', '前往学生画像')
+      notifyPrereq('尚未生成学生画像，请先上传简历或填写信息', { label: '前往学生画像', to: '/student' })
     }
   } else {
     try {
       const sidToCheck = matchPrefill ? matchPrefill.student_id : savedSid
-      await getStudent(sidToCheck)
+      await getStudent(sidToCheck, { silent: true })
       studentId.value = matchPrefill
         ? matchPrefill.student_id
         : (Number(route.query.student_id) || savedSid)
@@ -786,10 +794,13 @@ onMounted(async () => {
           })
         }
       }
-    } catch {
+    } catch (err) {
       clearFlow()
+      setCurrentStudent(null)
+      studentId.value = null
       if (!route.query.report_id) {
-        notifyPrereq('原学生画像已失效，请重新生成画像后再匹配', '/student', '前往学生画像')
+        const info = describeProfileAccessError(err, '原学生画像已失效，请重新生成画像后再匹配')
+        notifyPrereq(info.message, info.action)
       }
     }
   }

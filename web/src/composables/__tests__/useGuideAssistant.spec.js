@@ -58,6 +58,12 @@ describe('useGuideAssistant 全局开关与按页面首次提示', () => {
 
     mod.setGuideNotice({ message: '原画像已失效' })
     expect(mod.guideNotice.value.action).toBe(null)
+
+    mod.setGuideNotice({
+      message: '当前未登录，该画像属于登录账号，登录后才能查看',
+      action: { label: '去登录', kind: 'login' },
+    })
+    expect(mod.guideNotice.value.action).toEqual({ label: '去登录', kind: 'login', switching: false })
     mod.clearGuideNotice()
     expect(mod.guideNotice.value).toBe(null)
   })

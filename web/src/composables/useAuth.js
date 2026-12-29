@@ -28,3 +28,11 @@ export const setAuth = ({ token, user }) => {
 }
 
 export const clearAuth = () => setAuth({ token: '', user: null })
+
+// 全局登录/注册弹窗状态：App 渲染弹窗，页面与助手提示可统一唤起
+export const authDialogState = reactive({ open: false, mode: 'login', switching: false })
+export const openAuthDialog = (mode = 'login', switching = false) => {
+  authDialogState.mode = mode || 'login'
+  authDialogState.switching = !!switching
+  authDialogState.open = true
+}

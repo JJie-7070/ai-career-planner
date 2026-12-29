@@ -159,7 +159,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import GuideAssistant from './components/guide/GuideAssistant.vue'
 import { agentDeleteSession, agentSessions, authLogin, authMe, authRegister, listStudents } from './api'
-import { authState, clearAuth, setAuth } from './composables/useAuth'
+import { authDialogState, authState, clearAuth, setAuth } from './composables/useAuth'
 import { useGuideAssistant } from './composables/useGuideAssistant'
 import { currentStudentId, reconcileStudentList } from './composables/useStudent'
 import {
@@ -274,10 +274,20 @@ const onNewSession = () => {
   if (route.path !== '/workbench') router.push('/workbench')
 }
 
-// ---- 最小用户体系：登录/注册 ----
-const authDialog = ref(false)
-const authMode = ref('login')
-const authSwitching = ref(false)
+// ---- 最小用户体系：登录/注册（弹窗状态全局共享，便于助手提示统一唤起） ----
+const authDialog = computed({
+  get: () => authDialogState.open,
+  set: (value) => {
+    authDialogState.open = !!value
+  },
+})
+const authMode = computed({
+  get: () => authDialogState.mode,
+  set: (value) => {
+    authDialogState.mode = value
+  },
+})
+const authSwitching = computed(() => authDialogState.switching)
 const authLoading = ref(false)
 const authForm = reactive({ username: '', password: '' })
 const authDialogTitle = computed(() => {
@@ -286,11 +296,11 @@ const authDialogTitle = computed(() => {
 })
 
 const openAuth = (mode, switching = false) => {
-  authMode.value = mode || 'login'
-  authSwitching.value = !!switching
+  authDialogState.mode = mode || 'login'
+  authDialogState.switching = !!switching
   authForm.username = ''
   authForm.password = ''
-  authDialog.value = true
+  authDialogState.open = true
 }
 
 const onAuthCommand = (command) => {

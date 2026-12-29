@@ -335,6 +335,7 @@ import {
   removeStudentSkill,
 } from '../api'
 import RadarChart from '../components/RadarChart.vue'
+import { describeProfileAccessError } from '../utils/profileAccess'
 import ProgressSteps from '../components/ProgressSteps.vue'
 import { flow, setFlow, clearFlow } from '../composables/useFlow'
 import { currentStudentId, setCurrentStudent } from '../composables/useStudent'
@@ -574,10 +575,13 @@ onMounted(async () => {
     })
   }
   try {
-    await viewStudentProfile(sid, false)
-  } catch {
-    // 画像已失效：静默清空流程状态
-    flow.student_id = undefined
+    await viewStudentProfile(sid, false, true)
+  } catch (err) {
+    // 画像不可见或已失效：清空残留状态，并按未登录/账号不匹配/画像失效给出区分提示
+    clearFlow()
+    setCurrentStudent(null)
+    const info = describeProfileAccessError(err, '原学生画像已失效，请重新生成画像')
+    ElMessage.warning(info.message)
   }
 })
 
@@ -685,8 +689,8 @@ const submitForm = async () => {
   }
 }
 
-const viewStudentProfile = async (id, resetFlow = true) => {
-  const data = await getStudent(id)
+const viewStudentProfile = async (id, resetFlow = true, silent = false) => {
+  const data = await getStudent(id, silent ? { silent: true } : {})
   result.value = {
     student_id: data.student_id,
     input_type: data.input_type,

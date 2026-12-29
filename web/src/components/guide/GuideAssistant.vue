@@ -83,6 +83,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getGuideContent } from './guideContent'
+import { openAuthDialog } from '../../composables/useAuth'
 import {
   clearGuideNotice,
   guideNotice,
@@ -105,10 +106,14 @@ const guide = computed(() => {
   return { ...base, notice: guideNotice.value }
 })
 const runNoticeAction = () => {
-  const to = guideNotice.value?.action?.to
-  if (!to) return
+  const action = guideNotice.value?.action
+  if (!action) return
   collapse()
-  router.push(to)
+  if (action.kind === 'login') {
+    openAuthDialog('login', !!action.switching)
+    return
+  }
+  if (action.to) router.push(action.to)
 }
 const expanded = ref(false)
 // 首次进入页面时聚焦引导：页面模糊变暗，助手气泡与浮球保持高亮

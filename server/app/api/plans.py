@@ -16,6 +16,7 @@ from server.app.services.learning_plan import (
     get_plan,
     list_plans,
     reactivate_plan,
+    regenerate_plan,
     sync_task_to_profile,
     update_plan_fields,
     update_task_fields,
@@ -41,6 +42,13 @@ class InterviewAppendRequest(BaseModel):
 
     interview_session_id: int
     weak_skills: list[str] | None = Field(default=None, description="显式指定薄弱技能（缺省读该场面试评估）")
+
+
+class PlanRegenerateRequest(BaseModel):
+    """按原计划重新生成：岗位由计划本身决定，不接受外部传入岗位。"""
+
+    weekly_hours: int | None = Field(default=None, ge=1, le=40)
+    interview_session_id: int | None = Field(default=None, description="可选：同岗位面试场次薄弱技能来源")
 
 
 class TaskAddRequest(BaseModel):
@@ -147,6 +155,23 @@ def append_from_interview(
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:  # noqa: BLE001 LLM 运行时失败
         raise service_error("追加面试任务失败", exc)
+
+
+@router.post("/{plan_id}/regenerate")
+def regenerate(
+    plan_id: int,
+    req: PlanRegenerateRequest,
+    user: dict | None = Depends(get_optional_user),
+) -> dict:
+    """按原计划的学生与岗位重新生成计划，原同岗位当前计划转为旧计划。"""
+    plan = _assert_plan_access(plan_id, user)
+    _assert_plan_active(plan)
+    try:
+        return regenerate_plan(plan_id, req.weekly_hours, req.interview_session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:  # noqa: BLE001 LLM 运行时失败
+        raise service_error("计划重新生成失败", exc)
 
 
 @router.post("/{plan_id}/tasks")

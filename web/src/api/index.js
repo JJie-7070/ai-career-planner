@@ -46,6 +46,7 @@ http.interceptors.response.use(
       }
       return Promise.reject(err)
     }
+    if (cfg?.silent) return Promise.reject(err)
     const detail = err.response?.data?.detail || err.message || '请求失败'
     ElMessage.error(String(detail))
     return Promise.reject(err)
@@ -100,7 +101,7 @@ export const uploadResume = (file) => {
   })
 }
 export const submitProfile = (form) => http.post('/students/profile', form)
-export const getStudent = (id) => http.get(`/students/${id}`)
+export const getStudent = (id, config = {}) => http.get(`/students/${id}`, config)
 export const getStudentProgress = (id) => http.get(`/students/${id}/progress`)
 export const listStudents = (keyword) =>
   http.get('/students', { params: keyword ? { keyword } : {} })
@@ -192,6 +193,8 @@ export const agentRenameSession = (sessionId, payload) =>
 
 // ---------- 学习计划与成长对比（三期 3.3） ----------
 export const createPlan = (payload) => http.post('/plans', payload, { timeout: 90000 })
+export const regeneratePlan = (planId, payload) =>
+  http.post(`/plans/${planId}/regenerate`, payload, { timeout: 90000 })
 export const listPlans = (studentId) => http.get('/plans', { params: { student_id: studentId } })
 export const getPlan = (planId) => http.get(`/plans/${planId}`)
 export const addPlanTask = (planId, payload) => http.post(`/plans/${planId}/tasks`, payload)

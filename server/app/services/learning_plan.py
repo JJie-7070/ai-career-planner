@@ -42,6 +42,7 @@ SOURCE_LEGACY_LABELS = {
 class MilestoneTask(BaseModel):
     """里程碑任务（LLM 细化输出）。"""
 
+    seed_id: str = Field(default="", description="原样回填输入种子的 seed_id，用于来源对齐")
     阶段: str = Field(default="短期", description="短期 / 中期")
     标题: str = Field(default="", description="不超过 18 字的任务短标题，如 '补齐 MySQL 索引与慢查询'")
     事项: str = Field(description="任务完整说明（1-2 句，说清要做什么）")
@@ -272,12 +273,6 @@ def _latest_report_plan_bundle(
     return seeds, meta
 
 
-def _latest_report_plan(student_id: int, job_code: str | None = None) -> list[dict] | None:
-    """最新报告的行动计划快照：[{阶段, 事项}]（兼容旧调用）。"""
-    seeds, _ = _latest_report_plan_bundle(student_id, job_code)
-    return seeds or None
-
-
 def _match_gap_seeds_bundle(student_id: int, job_code: str) -> tuple[list[dict], dict | None]:
     """无报告时的播种源：最新匹配记录的缺失技能 + 四维短板（含来源元数据）。"""
     latest = get_latest_match(student_id, job_code)
@@ -295,12 +290,6 @@ def _match_gap_seeds_bundle(student_id: int, job_code: str) -> tuple[list[dict],
         return [], None
     meta = _source_item("match", latest.get("id") or 0, latest.get("created_at") or "")
     return seeds[:MAX_SEEDS], meta
-
-
-def _match_gap_seeds(student_id: int, job_code: str) -> list[dict]:
-    """无报告时的播种源：最新匹配记录的缺失技能 + 四维短板（兼容旧调用）。"""
-    seeds, _ = _match_gap_seeds_bundle(student_id, job_code)
-    return seeds
 
 
 def _weak_seeds(weak_skills: list[str], source_ref_id: int = 0) -> list[dict]:
@@ -357,6 +346,73 @@ def _seed_for_llm(seed: dict) -> dict:
         "事项": seed.get("事项", ""),
         "依据": seed.get("依据", ""),
     }
+
+
+def _with_seed_ids(seeds: list[dict]) -> list[dict]:
+    """给每个种子附稳定编号，供 LLM 回填与落库来源对齐。"""
+    out = []
+    for i, seed in enumerate(seeds):
+        item = _seed_for_llm(seed)
+        item["seed_id"] = f"S{i + 1}"
+        out.append(item)
+    return out
+
+
+def _fallback_task_from_seed(seed: dict) -> MilestoneTask:
+    """LLM 漏掉某个种子时的确定性兜底任务（保留种子事项，不丢技能）。"""
+    text = str(seed.get("事项") or "").strip() or "待细化任务"
+    return MilestoneTask(
+        阶段=seed.get("阶段") or "短期",
+        标题=derive_task_title(text),
+        事项=text,
+    )
+
+
+def _align_tasks_to_seeds(tasks: list, seeds: list[dict]) -> list[tuple]:
+    """把 LLM 任务对齐到种子：优先 seed_id，其次事项文本，未覆盖种子补兜底任务。"""
+    task_list = list(tasks or [])
+    if not seeds:
+        return [(t, None) for t in task_list]
+    by_id = {f"S{i + 1}": seed for i, seed in enumerate(seeds)}
+    used: set[str] = set()
+    first_pass: list[tuple] = []
+    any_valid_id = False
+    for t in task_list:
+        raw_id = str(getattr(t, "seed_id", "") or "").strip().upper()
+        seed = by_id.get(raw_id) if raw_id and raw_id not in used else None
+        if seed is not None:
+            any_valid_id = True
+            used.add(raw_id)
+        first_pass.append((t, seed))
+    if not any_valid_id and len(task_list) == len(seeds):
+        # 未回填 seed_id 且数量一致：按原顺序对齐（兼容旧输出与测试假实现）
+        return list(zip(task_list, seeds))
+    aligned: list[tuple] = []
+    for t, seed in first_pass:
+        if seed is not None:
+            aligned.append((t, seed))
+            continue
+        text = str(getattr(t, "事项", "") or "")
+        matched: tuple[str, dict] | None = None
+        for i, cand in enumerate(seeds):
+            key = f"S{i + 1}"
+            if key in used:
+                continue
+            seed_text = str(cand.get("事项") or "").strip()
+            if seed_text and (seed_text in text or text in seed_text):
+                matched = (key, cand)
+                break
+        if matched:
+            used.add(matched[0])
+            aligned.append((t, matched[1]))
+        else:
+            aligned.append((t, None))
+    for i, seed in enumerate(seeds):
+        key = f"S{i + 1}"
+        if key not in used:
+            aligned.append((_fallback_task_from_seed(seed), seed))
+            used.add(key)
+    return aligned
 
 
 def _text_hits_skill(text: str, skill: str) -> bool:
@@ -515,7 +571,8 @@ def _refine(
     schema = (
         '输出 JSON，schema：\n'
         '{"标题": str（简短方向名，如 "Java 后端方向成长计划"，不要附带小时数/来源）, \n'
-        ' "任务": [{"阶段": "短期"|"中期", '
+        ' "任务": [{"seed_id": str（原样回填输入种子的 seed_id，如 "S1"，不得编造或遗漏）, '
+        '"阶段": "短期"|"中期", '
         '"标题": str（不超过 18 字的任务短标题，如 "补齐 MySQL 索引与慢查询"）, '
         '"事项": str（保留种子事项语义，1-2 句完整说明，说清要做什么，不重复标题）, '
         '"预计投入": str（展示文本，如 "约 20 小时 · 预计 4 周"）, '
@@ -523,7 +580,7 @@ def _refine(
         '"预计周数": number（预计持续周数，可为小数，最少 1）, '
         '"验收项": [str]（2-4 条可逐条勾选的完成判据，具体到"能做出什么"，不写"学习XX"这种模糊表述，不要带 □ 符号）, '
         '"资源起点": str（1 条简短学习资源起点，如知识库文档方向或练习路径）}]}'
-        '（任务数与种子事项一致，不新增不删除；岗位特色门槛类种子（如语言要求）保留但控制篇幅）'
+        '（每个种子对应一个任务且 seed_id 必须原样回填，不新增不删除；岗位特色门槛类种子（如语言要求）保留但控制篇幅）'
     )
     prompt = (
         "## 输入数据\n"
@@ -532,7 +589,7 @@ def _refine(
         f"### 学生已掌握技能（避免安排重复入门任务）\n{json.dumps(known_skills or [], ensure_ascii=False)}\n"
         f"### 已有项目/实习经历（任务应在此基础上升级深化，而非从零重做）\n{json.dumps(existing_experiences or [], ensure_ascii=False)}\n"
         f"### 可引用的本地知识库文档（仅限以下名称，不得编造）\n{json.dumps(list(DOC_NAMES.values()), ensure_ascii=False)}\n"
-        f"### 种子事项（逐条细化，不增删；依据仅作内容参考）\n"
+        f"### 种子事项（逐条细化，不增删；每个任务必须回填对应 seed_id；依据仅作内容参考）\n"
         f"{json.dumps(seeds, ensure_ascii=False)}\n\n"
         f"## 输出要求\n{schema}"
     )
@@ -544,7 +601,8 @@ def _refine(
         "4. 资源起点只给 1 条最直接的资源或练习路径，不写长段落；如引用本地知识库，只能使用输入中列出的文档名，不得编造题库或手册名。\n"
         "5. 若种子要求的内容学生已明显掌握或已在既有项目中完成，把任务升级为进阶练习"
         "（性能优化、重构、测试覆盖、上线部署等），不要安排从零重学同一内容。\n"
-        "6. 语言为简体中文；只输出符合 schema 的 JSON 对象。"
+        "6. 每个任务必须原样回填输入种子的 seed_id，不得遗漏、重复或编造。\n"
+        "7. 语言为简体中文；只输出符合 schema 的 JSON 对象。"
     )
     draft, _ = chat_json(prompt, PlanDraft, system=system, temperature=0.2, thinking=False, cache=True)
     return draft
@@ -642,7 +700,8 @@ def create_plan(
     except (ValueError, TypeError):
         profile = {}
     known_skills, existing_experiences = _profile_context(profile)
-    llm_seeds = [_seed_for_llm(s) for s in bundle["seeds"]]
+    seed_list = bundle["seeds"]
+    llm_seeds = _with_seed_ids(seed_list)
     draft = _refine(llm_seeds, weekly_hours, job_name, known_skills, existing_experiences)
     conn = get_conn()
     try:
@@ -664,13 +723,12 @@ def create_plan(
             (student_id, job_code or "", draft.标题, weekly_hours, based_on, sources_json),
         )
         plan_id = int(cur.lastrowid)
-        seed_list = bundle["seeds"]
         primary_type = (bundle.get("source_tags") or [""])[0]
         if primary_type == "weak":
             primary_type = "interview"
-        for i, t in enumerate(draft.任务):
+        for i, (t, seed) in enumerate(_align_tasks_to_seeds(draft.任务, seed_list)):
             fields = _task_fields_from_draft(t, job_name, profile_json)
-            seed = seed_list[i] if i < len(seed_list) else {}
+            seed = seed or {}
             source_type = str(seed.get("source_type") or primary_type or "")
             if source_type == "weak":
                 source_type = "interview"
@@ -699,6 +757,41 @@ def create_plan(
     finally:
         conn.close()
     return get_plan(plan_id)
+
+
+def regenerate_plan(
+    plan_id: int,
+    weekly_hours: int | None = None,
+    interview_session_id: int | None = None,
+) -> dict:
+    """按原计划 ID 重新生成：沿用原计划的学生与岗位，同岗位当前计划自动归档。"""
+    conn = get_conn()
+    try:
+        ensure_learning_tables(conn)
+        prow = conn.execute(
+            "SELECT id, student_id, job_code, weekly_hours, status FROM learning_plans WHERE id = ?",
+            (int(plan_id),),
+        ).fetchone()
+    finally:
+        conn.close()
+    if prow is None:
+        raise ValueError(f"学习计划不存在：{plan_id}")
+    if (prow["status"] or "") == "archived":
+        raise ValueError("旧计划只能查看，不能重新生成")
+    try:
+        hours = int(weekly_hours if weekly_hours is not None else (prow["weekly_hours"] or 10))
+    except (TypeError, ValueError):
+        raise ValueError("每周可投入小时数必须是整数") from None
+    if hours < 1 or hours > 40:
+        raise ValueError("每周可投入小时数需在 1-40 之间")
+    return create_plan(
+        int(prow["student_id"]),
+        prow["job_code"] or None,
+        hours,
+        None,
+        None,
+        interview_session_id,
+    )
 
 
 def append_interview_tasks(
@@ -797,7 +890,7 @@ def append_interview_tasks(
         known_skills, existing_experiences = _profile_context(profile)
         seeds = _weak_seeds(to_add, int(interview_session_id))
         draft = _refine(
-            [_seed_for_llm(s) for s in seeds],
+            _with_seed_ids(seeds),
             weekly_hours,
             job_name,
             known_skills,
@@ -805,6 +898,11 @@ def append_interview_tasks(
         )
         if not draft.任务:
             raise ValueError("未能生成面试薄弱项任务，请稍后重试")
+        aligned = [
+            (t, seed)
+            for t, seed in _align_tasks_to_seeds(draft.任务, seeds)
+            if seed is not None
+        ]
         conn = get_conn()
         try:
             ensure_learning_tables(conn)
@@ -812,7 +910,7 @@ def append_interview_tasks(
                 "SELECT MAX(sort) AS m FROM learning_tasks WHERE plan_id = ?", (plan_id,)
             ).fetchone()
             next_sort = int(max_row["m"]) + 1 if max_row and max_row["m"] is not None else 0
-            for seed, t in zip(seeds, draft.任务):
+            for t, seed in aligned:
                 fields = _task_fields_from_draft(t, job_name, profile_json)
                 conn.execute(
                     "INSERT INTO learning_tasks (plan_id, 阶段, 事项, title, 预计投入, estimated_hours,"
